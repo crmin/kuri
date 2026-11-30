@@ -3,4 +3,7 @@
 void kuriRun(void);
 void kuriRender(const char *json);
 void kuriTerminate(void);
+#ifdef __OBJC__
+id kuriInstallTextEditingMonitor(void);
+#endif
 #endif

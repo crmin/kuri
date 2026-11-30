@@ -154,13 +154,30 @@ void kuriRenderSettings(const char *json) {
     }
 }
 
+id kuriInstallTextEditingMonitor(void) {
+    return [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *event) {
+        if (!(event.modifierFlags & NSEventModifierFlagCommand)) return event;
+        NSResponder *responder = event.window.firstResponder;
+        if (![responder isKindOfClass:NSTextView.class] || ![(NSTextView *)responder isEditable]) return event;
+
+        SEL action = NULL;
+        if (kuriCommandKey(event, KuriKeyA, @"a")) action = @selector(selectAll:);
+        else if (kuriCommandKey(event, KuriKeyX, @"x")) action = @selector(cut:);
+        else if (kuriCommandKey(event, KuriKeyC, @"c")) action = @selector(copy:);
+        else if (kuriCommandKey(event, KuriKeyV, @"v")) action = @selector(paste:);
+        return action && [responder tryToPerform:action with:nil] ? nil : event;
+    }];
+}
+
 void kuriRun(void) {
     @autoreleasepool {
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
         application = [[KuriStatus alloc] init];
         NSApp.delegate = application;
+        id textEditingMonitor = kuriInstallTextEditingMonitor();
         [NSApp run];
+        [NSEvent removeMonitor:textEditingMonitor];
     }
 }
 

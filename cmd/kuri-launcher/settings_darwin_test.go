@@ -84,6 +84,12 @@ func TestAddBookmarkDialog(t *testing.T) {
 	}
 }
 
+func TestTextInputEditingShortcuts(t *testing.T) {
+	if got := strings.TrimSpace(string(settingsFixtureOutput(t, "editing-shortcuts"))); got != "ok" {
+		t.Fatalf("editing shortcuts: %q", got)
+	}
+}
+
 func TestBookmarkEditorKeyboardNavigation(t *testing.T) {
 	if got := strings.TrimSpace(string(settingsFixtureOutput(t, "bookmark-navigation"))); got != "ok" {
 		t.Fatalf("bookmark navigation: %q", got)

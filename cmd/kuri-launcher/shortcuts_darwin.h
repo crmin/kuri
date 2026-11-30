@@ -3,7 +3,7 @@
 
 #import <AppKit/AppKit.h>
 
-enum { KuriKeyQ = 12, KuriKeyW = 13 };
+enum { KuriKeyA = 0, KuriKeyX = 7, KuriKeyC = 8, KuriKeyV = 9, KuriKeyQ = 12, KuriKeyW = 13 };
 
 static inline BOOL kuriCommandKey(NSEvent *event, unsigned short keyCode, NSString *character) {
     NSEventModifierFlags modifiers = NSEventModifierFlagCommand | NSEventModifierFlagShift |

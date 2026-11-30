@@ -2,6 +2,7 @@
 #import "bookmarks_darwin.h"
 #import "popover_darwin.h"
 #import "shortcuts_darwin.h"
+#import "statusitem_darwin.h"
 #import <ServiceManagement/ServiceManagement.h>
 #import <objc/runtime.h>
 
@@ -81,6 +82,42 @@ static NSEvent *windowKeyEvent(NSWindow *window, NSString *characters, unsigned 
 
 static NSEvent *keyEvent(NSString *characters, unsigned short key, NSEventModifierFlags modifiers) {
     return windowKeyEvent(nil, characters, key, modifiers);
+}
+
+static NSPasteboard *fixtureClipboard;
+static NSPasteboard *fixtureGeneralPasteboard(id receiver, SEL selector) { return fixtureClipboard; }
+
+static IMP beginFixtureClipboard(void) {
+    fixtureClipboard = [[NSPasteboard pasteboardWithUniqueName] retain];
+    return method_setImplementation(class_getClassMethod(NSPasteboard.class, @selector(generalPasteboard)),
+        (IMP)fixtureGeneralPasteboard);
+}
+
+static void endFixtureClipboard(IMP original) {
+    method_setImplementation(class_getClassMethod(NSPasteboard.class, @selector(generalPasteboard)), original);
+    [fixtureClipboard releaseGlobally];
+    [fixtureClipboard release];
+    fixtureClipboard = nil;
+}
+
+static void checkEditingShortcuts(NSTextField *field, NSString *value, BOOL korean) {
+    require(field.enabled && [field.window makeFirstResponder:field]);
+    NSTextView *editor = (NSTextView *)field.currentEditor;
+    require(editor && field.window.firstResponder == editor);
+    [editor setSelectedRange:NSMakeRange(0, editor.string.length)];
+    [editor insertText:value replacementRange:editor.selectedRange];
+    editor.selectedRange = NSMakeRange(value.length, 0);
+    [NSApp sendEvent:windowKeyEvent(field.window, korean ? @"\u3141" : @"a", 0, NSEventModifierFlagCommand)];
+    require(NSEqualRanges(editor.selectedRange, NSMakeRange(0, value.length)));
+    [fixtureClipboard clearContents];
+    [NSApp sendEvent:windowKeyEvent(field.window, korean ? @"\u314A" : @"c", 8, NSEventModifierFlagCommand)];
+    require([[fixtureClipboard stringForType:NSPasteboardTypeString] isEqual:value]);
+    require([editor.string isEqual:value]);
+    [fixtureClipboard clearContents];
+    [NSApp sendEvent:windowKeyEvent(field.window, korean ? @"\u314C" : @"x", 7, NSEventModifierFlagCommand)];
+    require(!editor.string.length && [[fixtureClipboard stringForType:NSPasteboardTypeString] isEqual:value]);
+    [NSApp sendEvent:windowKeyEvent(field.window, korean ? @"\u314D" : @"v", 9, NSEventModifierFlagCommand)];
+    require([editor.string isEqual:value]);
 }
 
 static void captureLoginItemsOpen(id receiver, SEL selector) {
@@ -298,6 +335,90 @@ int main(int argc, char **argv) {
             NSTextField *status = [menu valueForKey:@"status"];
             if (status.hidden || ![status.stringValue isEqual:@"Could not read bookmarks."]) abort();
             [controller closeBookmarks];
+            puts("ok");
+            return 0;
+        }
+        if (argc == 2 && !strcmp(argv[1], "editing-shortcuts")) {
+            [NSApplication sharedApplication];
+            [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+            [NSApp finishLaunching];
+            IMP originalClipboard = beginFixtureClipboard();
+            id editingMonitor = kuriInstallTextEditingMonitor();
+            settings = [[[KuriSettings alloc] init] autorelease];
+            [settings.window makeKeyAndOrderFront:nil];
+            [settings applyResponse:@{@"kubeconfig_fingerprint": @"fingerprint", @"contexts": @[@"prod"],
+                @"config": @{@"kubernetes": @{@"config_path": @"/tmp/config"},
+                    @"port_forward": @{@"keep_alive_enabled": @YES, @"auto_healing_enabled": @YES}}}];
+            [settings selectTab:@"Network"];
+            NSDictionary *fields = [settings valueForKey:@"fields"];
+            for (NSString *key in @[@"domain", @"port", @"minutes", @"check_seconds", @"min_port", @"max_port"]) {
+                checkEditingShortcuts(fields[key], [key isEqual:@"domain"] ? @"kuri.localhost" : @"1234", NO);
+            }
+            [settings selectTab:@"General"];
+            NSStackView *contexts = [settings valueForKey:@"contexts"];
+            NSStackView *contextRow = contexts.arrangedSubviews.firstObject;
+            [settings openAlias:contextRow.arrangedSubviews[1]];
+            checkEditingShortcuts([settings valueForKey:@"aliasField"], @"my-alias", NO);
+            [settings closeDialog:nil];
+
+            [settings selectTab:@"Bookmark"];
+            KuriBookmarkSettings *bookmarks = [settings valueForKey:@"bookmarks"];
+            NSDictionary *item = @{@"id": @"item", @"name": @"API", @"context": @"prod", @"namespace": @"default",
+                @"service": @"api", @"kubeconfig_path": @"/tmp/config", @"uri_path": @"old"};
+            replyToBookmarkRequest(bookmarkSequence, @"list", @{@"items": @[item]});
+            [bookmarks openEditor:nil];
+            checkEditingShortcuts([bookmarks valueForKey:@"name"], @"my bookmark", NO);
+            checkEditingShortcuts([bookmarks valueForKey:@"uriPath"], @"v1/status", NO);
+            replyToBookmarkRequest(bookmarkSequence, @"contexts", @{@"options": @[@"prod", @"dev"],
+                @"kubeconfig_path": @"/tmp/config", @"kubeconfig_fingerprint": @"file"});
+            NSArray *selects = [bookmarks valueForKey:@"selects"];
+            [selects[0] performClick:nil];
+            KuriBookmarkChoices *choices = [bookmarks valueForKey:@"choices"];
+            checkEditingShortcuts([choices valueForKey:@"search"], @"prod", NO);
+            require([[choices valueForKey:@"filtered"] isEqual:@[@"prod"]]);
+            [settings closeDialog:nil];
+
+            NSTableView *items = [bookmarks valueForKey:@"table"];
+            FixtureBookmarkClick *click = [[[FixtureBookmarkClick alloc] initWithFrame:NSZeroRect] autorelease];
+            click.row = 0;
+            [NSApp sendAction:items.doubleAction to:items.target from:click];
+            checkEditingShortcuts([bookmarks valueForKey:@"name"], @"renamed", NO);
+            checkEditingShortcuts([bookmarks valueForKey:@"uriPath"], @"v2/status", NO);
+            [settings closeDialog:nil];
+            [settings.window orderOut:nil];
+
+            KuriPopover *controller = [[[KuriPopover alloc] init] autorelease];
+            NSWindow *menuWindow = [[[NSWindow alloc] initWithContentRect:NSMakeRect(90, 100, 346, 250)
+                styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO] autorelease];
+            menuWindow.contentView = controller.view;
+            [controller setValue:[[[FixtureShownPopover alloc] init] autorelease] forKey:@"popover"];
+            [controller applyView:@{@"known": @NO}];
+            NSButton *bookmarksButton = [controller valueForKey:@"bookmarkButton"];
+            NSEvent *hover = [NSEvent enterExitEventWithType:NSEventTypeMouseEntered location:NSZeroPoint
+                modifierFlags:0 timestamp:0 windowNumber:menuWindow.windowNumber context:nil
+                eventNumber:0 trackingNumber:0 userData:NULL];
+            [bookmarksButton mouseEntered:hover];
+            NSPanel *panel = [controller valueForKey:@"bookmarkPanel"];
+            KuriBookmarkMenuView *menu = [controller valueForKey:@"bookmarkMenu"];
+            require(panel.isVisible);
+            replyToBookmarkRequest(bookmarkSequence, @"menu", @{@"rows": @[
+                @{@"id": @"one", @"name": @"Invoices", @"label": @"api.default.prod", @"url": @"http://localhost"},
+                @{@"id": @"two", @"name": @"Other", @"label": @"web.default.prod", @"url": @"http://localhost"}
+            ]});
+            [menu layoutSubtreeIfNeeded];
+            NSSearchField *search = [menu valueForKey:@"search"];
+            NSPoint point = [search convertPoint:NSMakePoint(NSMidX(search.bounds), NSMidY(search.bounds)) toView:nil];
+            NSEvent *up = [NSEvent mouseEventWithType:NSEventTypeLeftMouseUp location:point modifierFlags:0
+                timestamp:0 windowNumber:panel.windowNumber context:nil eventNumber:2 clickCount:1 pressure:0];
+            [NSApp postEvent:up atStart:YES];
+            [NSApp sendEvent:[NSEvent mouseEventWithType:NSEventTypeLeftMouseDown location:point modifierFlags:0
+                timestamp:0 windowNumber:panel.windowNumber context:nil eventNumber:1 clickCount:1 pressure:1]];
+            require(search.currentEditor && panel.firstResponder == search.currentEditor);
+            checkEditingShortcuts(search, @"Invoices", YES);
+            require([[[menu valueForKey:@"visibleRows"] valueForKey:@"id"] isEqual:@[@"one"]]);
+            [controller closeBookmarks];
+            [NSEvent removeMonitor:editingMonitor];
+            endFixtureClipboard(originalClipboard);
             puts("ok");
             return 0;
         }
