@@ -11,6 +11,7 @@ if [[ $(uname -s) != Darwin ]]; then
 fi
 
 script_dir=$(cd -- "$(dirname -- "$0")" && pwd)
+deployment_target=$(plutil -extract LSMinimumSystemVersion raw "$script_dir/Info.plist")
 app_version=$(/bin/bash "$script_dir/build-version.sh")
 base_version=${app_version#v}
 base_version=${base_version%%-*}
@@ -33,10 +34,11 @@ for arch in arm64 amd64; do
     if [[ $arch == amd64 ]]; then
         clang_arch=x86_64
     fi
-    CGO_ENABLED=1 GOOS=darwin GOARCH=$arch CC="clang -arch $clang_arch" \
-        go build -trimpath -ldflags=-s -o "$build_dir/kuri-$arch" .
-    CGO_ENABLED=1 GOOS=darwin GOARCH=$arch CC="clang -arch $clang_arch" \
-        go build -trimpath -ldflags=-s -o "$build_dir/launcher-$arch" ./cmd/kuri-launcher
+    compiler="clang -arch $clang_arch -mmacosx-version-min=$deployment_target"
+    CGO_ENABLED=1 GOOS=darwin GOARCH=$arch CC="$compiler" \
+        go build -trimpath -ldflags="-s -linkmode=external" -o "$build_dir/kuri-$arch" .
+    CGO_ENABLED=1 GOOS=darwin GOARCH=$arch CC="$compiler" \
+        go build -trimpath -ldflags="-s -linkmode=external" -o "$build_dir/launcher-$arch" ./cmd/kuri-launcher
 done
 
 app="$build_dir/$app_name"

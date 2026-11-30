@@ -30,7 +30,7 @@ Finder에서 앱이 시작되지 않으면 `~/Library/Logs/kuri/startup.log`에�
 
 메뉴에서 `Settings...`를 선택하거나 메뉴가 열려 있을 때 `Command+,`를 누릅니다.
 
-- **Bookmark**에서 `+`를 눌러 컨텍스트, 네임스페이스, 서비스와 포트를 선택합니다. 서비스에 기본 포트가 있으면 포트 이름을 비워 둘 수 있습니다. 행을 끌어 순서를 바꾸거나 행을 선택하고 `-`를 눌러 삭제합니다. 같은 컨텍스트, 네임스페이스, 서비스와 포트의 조합은 한 번만 저장합니다. 같은 이름은 여러 항목에 사용할 수 있습니다.
+- **Bookmark**에서 `+`를 눌러 컨텍스트, 네임스페이스, 서비스와 포트를 선택합니다. 서비스에 기본 포트가 있으면 포트 이름을 비워 둘 수 있습니다. `URI Path`에 `v1/health`를 입력하면 복사한 URL 뒤에 `/v1/health`가 붙습니다. 행을 더블클릭하면 북마크를 수정할 수 있습니다. 행을 끌어 순서를 바꿉니다. 행을 선택한 뒤 `-`를 눌러 삭제합니다. 같은 컨텍스트, 네임스페이스, 서비스와 포트의 조합은 한 번만 저장합니다. 같은 이름은 여러 항목에 사용할 수 있습니다.
 - 북마크는 추가할 때 사용한 kubeconfig 경로에 연결됩니다. 다른 kubeconfig를 선택하면 북마크는 목록에 남고 원래 kubeconfig로 돌아가면 주소를 복사할 수 있습니다. 원래 경로에서도 kuri는 현재 컨텍스트 정의와 별칭으로 주소를 계산합니다.
 - **Open at Login** 옆의 **Open System Settings**를 누릅니다. macOS의 **Open at Login** 목록에서 `+`를 누르고 kuri를 선택한 뒤 **Add**를 누릅니다.
 - **Start the reverse proxy when kuri opens**를 켜면 로그인 시 자동으로 앱이 열릴 때도 프록시가 시작됩니다. 이 옵션을 끄면 앱만 열립니다. 필요할 때 메뉴의 **Start**나 `kuri start`로 프록시를 켤 수 있습니다.
@@ -55,6 +55,8 @@ python -m pip install -r deploy/macos/dmg-requirements.txt
 `dist/kuri.dmg`가 생성됩니다. 파일 위치를 지정하려면 `--output /path/to/kuri.dmg`를 사용합니다. 앱에는 Apple Silicon과 Intel용 실행 파일이 들어 있습니다.
 
 정식 빌드는 변경이 없는 `release/vX.Y.Z` 태그 커밋에서 만듭니다. 개발 빌드는 `deploy/macos/VERSION`에 기록된 목표 버전에 `-rc{yyyymmddhhmm}`을 붙입니다. 접미사에는 빌드를 시작한 시각을 UTC로 표시합니다. 다음 릴리스를 준비할 때 `VERSION`을 새 목표 버전으로 바꿉니다. About에서 전체 버전을 확인할 수 있습니다.
+
+macOS 앱과 번들 CLI의 최소 실행 버전은 Apple Silicon과 Intel 모두 macOS Sequoia 15.0입니다. GitHub 릴리스 제목과 본문은 영어로 작성합니다.
 
 DMG의 구성과 Finder 배치를 검사하려면 같은 가상 환경에서 다음 명령을 실행합니다.
 

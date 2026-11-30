@@ -2,10 +2,13 @@
 #import "bookmarks_darwin.h"
 #import "popover_darwin.h"
 #import "shortcuts_darwin.h"
+#import "statusitem_darwin.h"
 #import <ServiceManagement/ServiceManagement.h>
 #import <objc/runtime.h>
 
 #include <string.h>
+
+#define require(condition) do { if (!(condition)) { fprintf(stderr, "Line %d: %s\n", __LINE__, #condition); abort(); } } while (0)
 
 @interface KuriSettings (PayloadFixture)
 - (void)toggle:(NSButton *)sender;
@@ -71,10 +74,65 @@ static uint64_t bookmarkSequence;
 static uint64_t canceledBookmarkSequence;
 static NSUInteger canceledBookmarkRequests;
 
-static NSEvent *keyEvent(NSString *characters, unsigned short key, NSEventModifierFlags modifiers) {
+static NSEvent *windowKeyEvent(NSWindow *window, NSString *characters, unsigned short key, NSEventModifierFlags modifiers) {
     return [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:modifiers
-        timestamp:0 windowNumber:0 context:nil characters:characters charactersIgnoringModifiers:characters
+        timestamp:0 windowNumber:window.windowNumber context:nil characters:characters charactersIgnoringModifiers:characters
         isARepeat:NO keyCode:key];
+}
+
+static NSEvent *keyEvent(NSString *characters, unsigned short key, NSEventModifierFlags modifiers) {
+    return windowKeyEvent(nil, characters, key, modifiers);
+}
+
+static void moveMenuPointer(KuriPopover *menu, NSView *view, NSPoint point) {
+    NSEvent *move = [NSEvent mouseEventWithType:NSEventTypeMouseMoved location:[view convertPoint:point toView:nil]
+        modifierFlags:0 timestamp:0 windowNumber:view.window.windowNumber context:nil eventNumber:0 clickCount:0 pressure:0];
+    [menu performSelector:@selector(mouseMoved:) withObject:move];
+}
+
+static void hoverMenuRow(KuriPopover *menu, NSView *row) {
+    moveMenuPointer(menu, row, NSMakePoint(NSMidX(row.bounds), NSMidY(row.bounds)));
+}
+
+static BOOL highlighted(NSButton *row) { return [[row valueForKey:@"showsHighlight"] boolValue]; }
+
+static NSPoint fixtureCursor;
+static NSPoint fixtureMouseLocation(id receiver, SEL command) { return fixtureCursor; }
+
+static NSPasteboard *fixtureClipboard;
+static NSPasteboard *fixtureGeneralPasteboard(id receiver, SEL selector) { return fixtureClipboard; }
+
+static IMP beginFixtureClipboard(void) {
+    fixtureClipboard = [[NSPasteboard pasteboardWithUniqueName] retain];
+    return method_setImplementation(class_getClassMethod(NSPasteboard.class, @selector(generalPasteboard)),
+        (IMP)fixtureGeneralPasteboard);
+}
+
+static void endFixtureClipboard(IMP original) {
+    method_setImplementation(class_getClassMethod(NSPasteboard.class, @selector(generalPasteboard)), original);
+    [fixtureClipboard releaseGlobally];
+    [fixtureClipboard release];
+    fixtureClipboard = nil;
+}
+
+static void checkEditingShortcuts(NSTextField *field, NSString *value, BOOL korean) {
+    require(field.enabled && [field.window makeFirstResponder:field]);
+    NSTextView *editor = (NSTextView *)field.currentEditor;
+    require(editor && field.window.firstResponder == editor);
+    [editor setSelectedRange:NSMakeRange(0, editor.string.length)];
+    [editor insertText:value replacementRange:editor.selectedRange];
+    editor.selectedRange = NSMakeRange(value.length, 0);
+    [NSApp sendEvent:windowKeyEvent(field.window, korean ? @"\u3141" : @"a", 0, NSEventModifierFlagCommand)];
+    require(NSEqualRanges(editor.selectedRange, NSMakeRange(0, value.length)));
+    [fixtureClipboard clearContents];
+    [NSApp sendEvent:windowKeyEvent(field.window, korean ? @"\u314A" : @"c", 8, NSEventModifierFlagCommand)];
+    require([[fixtureClipboard stringForType:NSPasteboardTypeString] isEqual:value]);
+    require([editor.string isEqual:value]);
+    [fixtureClipboard clearContents];
+    [NSApp sendEvent:windowKeyEvent(field.window, korean ? @"\u314C" : @"x", 7, NSEventModifierFlagCommand)];
+    require(!editor.string.length && [[fixtureClipboard stringForType:NSPasteboardTypeString] isEqual:value]);
+    [NSApp sendEvent:windowKeyEvent(field.window, korean ? @"\u314D" : @"v", 9, NSEventModifierFlagCommand)];
+    require([editor.string isEqual:value]);
 }
 
 static void captureLoginItemsOpen(id receiver, SEL selector) {
@@ -111,6 +169,21 @@ static void replyToBookmarkRequest(uint64_t sequence, NSString *operation, NSDic
 - (void)removeItem:(id)sender;
 @end
 
+// AppKit gives the dialog a field editor even without a foreground test session.
+static NSWindow *fixtureKeyWindow;
+static BOOL (*originalIsKeyWindow)(NSWindow *, SEL);
+static BOOL fixtureIsKeyWindow(NSWindow *window, SEL command) {
+    return window == fixtureKeyWindow || originalIsKeyWindow(window, command);
+}
+
+@interface FixtureBookmarkClick : NSTableView
+@property(nonatomic) NSInteger row;
+@end
+
+@implementation FixtureBookmarkClick
+- (NSInteger)clickedRow { return self.row; }
+@end
+
 @interface FixtureBookmarkDrag : NSObject
 @property(nonatomic, assign) id draggingSource;
 @property(nonatomic, retain) NSPasteboard *draggingPasteboard;
@@ -139,12 +212,31 @@ static void replyToBookmarkRequest(uint64_t sequence, NSString *operation, NSDic
 - (void)focusBookmarks:(id)sender;
 - (void)closeBookmarks;
 - (void)showRecent:(id)sender;
+- (void)closeRecent;
+- (NSEvent *)handleKey:(NSEvent *)event;
 @end
 
 @interface KuriBookmarkMenuView : NSView
 - (void)filter;
 - (void)copyRow:(NSInteger)position pasteboard:(NSPasteboard *)pasteboard;
 @end
+
+static void runEventsFor(NSTimeInterval seconds) {
+    [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:seconds]];
+}
+
+static void checkCopyFeedback(NSButton *row, NSString *title, NSString *url) {
+    require([row.title isEqual:title]);
+    [NSApp sendAction:row.action to:row.target from:row];
+    require([row.title isEqual:@"Copied"] && [[fixtureClipboard stringForType:NSPasteboardTypeString] isEqual:url]);
+    runEventsFor(0.23);
+    require([row.title isEqual:@"Copied"]);
+    [NSApp sendAction:row.action to:row.target from:row];
+    runEventsFor(0.33);
+    require([row.title isEqual:@"Copied"]);
+    runEventsFor(0.36);
+    require([row.title isEqual:title]);
+}
 
 void kuriGoAction(int action) { abort(); }
 void kuriGoReady(void) { abort(); }
@@ -184,10 +276,7 @@ int main(int argc, char **argv) {
             [controller applyView:@{@"known": @NO}];
             NSButton *bookmarks = [controller valueForKey:@"bookmarkButton"], *recent = [controller valueForKey:@"recentButton"];
             if (!bookmarks.enabled || recent.enabled || NSMaxY(bookmarks.frame) != NSMinY(recent.frame)) abort();
-            NSEvent *hover = [NSEvent enterExitEventWithType:NSEventTypeMouseEntered location:NSZeroPoint
-                modifierFlags:0 timestamp:0 windowNumber:window.windowNumber context:nil
-                eventNumber:0 trackingNumber:0 userData:NULL];
-            [bookmarks mouseEntered:hover];
+            hoverMenuRow(controller, bookmarks);
             NSPanel *panel = [controller valueForKey:@"bookmarkPanel"];
             if (!panel.isVisible || ![[bookmarks valueForKey:@"submenuOpen"] boolValue]) abort();
             NSString *url = @"http://web.api.namespace.live.kuri.localhost:8081";
@@ -243,7 +332,7 @@ int main(int argc, char **argv) {
             [menu layoutSubtreeIfNeeded];
             first = [table viewAtColumn:0 row:0 makeIfNecessary:YES];
             if (![first.title isEqual:@"Copied"]) abort();
-            [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:1.1]];
+            runEventsFor(0.70);
             if (![first.title isEqual:@"Alpha Shared (web.api.namespace.live)"]) abort();
             if ([table rowForView:first] != 0) abort();
             NSMutableArray *many = [NSMutableArray arrayWithArray:services];
@@ -280,6 +369,387 @@ int main(int argc, char **argv) {
             puts("ok");
             return 0;
         }
+        if (argc == 2 && !strcmp(argv[1], "copy-feedback")) {
+            [NSApplication sharedApplication];
+            IMP originalClipboard = beginFixtureClipboard();
+            KuriPopover *controller = [[[KuriPopover alloc] init] autorelease];
+            NSWindow *window = [[[NSWindow alloc] initWithContentRect:NSMakeRect(90, 100, 346, 250)
+                styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO] autorelease];
+            window.contentView = controller.view;
+            [controller setValue:[[[FixtureShownPopover alloc] init] autorelease] forKey:@"popover"];
+            NSString *url = @"http://api.default.prod.kuri.localhost/v1/status";
+            NSString *otherURL = @"http://web.default.prod.kuri.localhost";
+            NSArray *rows = @[
+                @{@"id": @"one", @"name": @"API", @"label": @"api.default.prod", @"url": url},
+                @{@"id": @"two", @"name": @"Web", @"label": @"web.default.prod", @"url": otherURL},
+                @{@"id": @"unavailable", @"label": @"old.default.prod"}
+            ];
+            [controller applyView:@{@"known": @YES, @"mode": @"stopped", @"recent_available": @YES, @"rows": rows}];
+            hoverMenuRow(controller, [controller valueForKey:@"recentButton"]);
+            NSPanel *recentPanel = [controller valueForKey:@"recentPanel"];
+            NSButton *recentRow = [[controller valueForKey:@"rowButtons"] objectForKey:@"one"];
+            checkCopyFeedback(recentRow, @"api.default.prod", url);
+            [fixtureClipboard clearContents];
+            [controller handleKey:windowKeyEvent(recentPanel, @"\uf701", 125, 0)];
+            [recentRow mouseEntered:nil];
+            [controller handleKey:windowKeyEvent(recentPanel, @"\r", 36, 0)];
+            require([recentRow.title isEqual:@"Copied"] && [[fixtureClipboard stringForType:NSPasteboardTypeString] isEqual:url]);
+            NSDictionary *recentRows = [controller valueForKey:@"rowButtons"];
+            [recentRows[@"two"] mouseEntered:nil];
+            [fixtureClipboard clearContents];
+            [controller handleKey:windowKeyEvent(window, @"\r", 36, 0)];
+            require([[fixtureClipboard stringForType:NSPasteboardTypeString] isEqual:otherURL]);
+            [controller handleKey:windowKeyEvent(recentPanel, @"\uf700", 126, 0)];
+            [recentRows[@"unavailable"] mouseEntered:nil];
+            [fixtureClipboard clearContents];
+            [controller handleKey:windowKeyEvent(recentPanel, @"\r", 36, 0)];
+            require([[fixtureClipboard stringForType:NSPasteboardTypeString] isEqual:url]);
+
+            hoverMenuRow(controller, [controller valueForKey:@"bookmarkButton"]);
+            NSPanel *bookmarkPanel = [controller valueForKey:@"bookmarkPanel"];
+            replyToBookmarkRequest(bookmarkSequence, @"menu", @{@"rows": rows});
+            KuriBookmarkMenuView *menu = [controller valueForKey:@"bookmarkMenu"];
+            [menu layoutSubtreeIfNeeded];
+            NSTableView *table = [menu valueForKey:@"table"];
+            NSButton *bookmarkRow = [table viewAtColumn:0 row:0 makeIfNecessary:YES];
+            checkCopyFeedback(bookmarkRow, @"API (api.default.prod)", url);
+            [fixtureClipboard clearContents];
+            [controller handleKey:windowKeyEvent(bookmarkPanel, @"\uf701", 125, 0)];
+            [bookmarkRow mouseEntered:nil];
+            [controller handleKey:windowKeyEvent(bookmarkPanel, @"\r", 36, 0)];
+            require([bookmarkRow.title isEqual:@"Copied"] && [[fixtureClipboard stringForType:NSPasteboardTypeString] isEqual:url]);
+            NSButton *otherBookmark = [table viewAtColumn:0 row:1 makeIfNecessary:YES];
+            [otherBookmark mouseEntered:nil];
+            [fixtureClipboard clearContents];
+            [controller handleKey:windowKeyEvent(window, @"\r", 36, 0)];
+            require([[fixtureClipboard stringForType:NSPasteboardTypeString] isEqual:otherURL]);
+            [controller handleKey:windowKeyEvent(bookmarkPanel, @"\uf700", 126, 0)];
+            [[table viewAtColumn:0 row:2 makeIfNecessary:YES] mouseEntered:nil];
+            [fixtureClipboard clearContents];
+            [controller handleKey:windowKeyEvent(bookmarkPanel, @"\r", 36, 0)];
+            require([[fixtureClipboard stringForType:NSPasteboardTypeString] isEqual:url]);
+            [controller closeBookmarks];
+            [controller closeRecent];
+            endFixtureClipboard(originalClipboard);
+            puts("ok");
+            return 0;
+        }
+        if (argc == 2 && !strcmp(argv[1], "menu-hover")) {
+            [NSApplication sharedApplication];
+            KuriPopover *controller = [[[KuriPopover alloc] init] autorelease];
+            NSWindow *window = [[[NSWindow alloc] initWithContentRect:NSMakeRect(90, 100, 346, 250)
+                styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO] autorelease];
+            window.contentView = controller.view;
+            [controller setValue:[[[FixtureShownPopover alloc] init] autorelease] forKey:@"popover"];
+            NSArray *rows = @[
+                @{@"id": @"one", @"name": @"API", @"label": @"api.default.prod", @"url": @"http://api.localhost"},
+                @{@"id": @"two", @"name": @"Web", @"label": @"web.default.prod", @"url": @"http://web.localhost"}
+            ];
+            [controller applyView:@{@"known": @YES, @"mode": @"stopped", @"recent_available": @YES, @"rows": rows}];
+            NSButton *bookmarksButton = [controller valueForKey:@"bookmarkButton"];
+            NSButton *recent = [controller valueForKey:@"recentButton"];
+            NSButton *settingsButton = [controller valueForKey:@"settingsButton"];
+            NSButton *quit = [controller valueForKey:@"quitButton"];
+            require((controller.view.trackingAreas.firstObject.options & NSTrackingMouseMoved) != 0);
+            hoverMenuRow(controller, bookmarksButton);
+            NSPanel *bookmarkPanel = [controller valueForKey:@"bookmarkPanel"];
+            require(bookmarkPanel.isVisible && highlighted(bookmarksButton) && !highlighted(recent));
+            require(bookmarkPanel.animationBehavior == NSWindowAnimationBehaviorNone);
+            uint64_t staleBookmarks = bookmarkSequence;
+
+            hoverMenuRow(controller, recent);
+            NSPanel *recentPanel = [controller valueForKey:@"recentPanel"];
+            require(recentPanel.isVisible && !bookmarkPanel.isVisible && highlighted(recent) && !highlighted(bookmarksButton));
+            require(recentPanel.animationBehavior == NSWindowAnimationBehaviorNone);
+            NSDictionary *recentRows = [controller valueForKey:@"rowButtons"];
+            [recentRows[@"one"] mouseEntered:nil];
+            [recentRows[@"two"] mouseEntered:nil];
+            require(!highlighted(recentRows[@"one"]) && highlighted(recentRows[@"two"]));
+            hoverMenuRow(controller, settingsButton);
+            require(!recentPanel.isVisible && highlighted(settingsButton) && !highlighted(recent));
+            hoverMenuRow(controller, quit);
+            require(highlighted(quit) && !highlighted(settingsButton));
+
+            hoverMenuRow(controller, bookmarksButton);
+            require(bookmarkPanel.isVisible && highlighted(bookmarksButton) && !highlighted(quit));
+            KuriBookmarkMenuView *bookmarks = [controller valueForKey:@"bookmarkMenu"];
+            replyToBookmarkRequest(staleBookmarks, nil, @{@"error": @"Old request"});
+            require([[[bookmarks valueForKey:@"status"] stringValue] isEqual:@"Loading bookmarks..."]);
+            replyToBookmarkRequest(bookmarkSequence, @"menu", @{@"rows": rows});
+            [bookmarks layoutSubtreeIfNeeded];
+            NSTableView *table = [bookmarks valueForKey:@"table"];
+            NSButton *first = [table viewAtColumn:0 row:0 makeIfNecessary:YES];
+            NSButton *second = [table viewAtColumn:0 row:1 makeIfNecessary:YES];
+            [first mouseEntered:nil];
+            [second mouseEntered:nil];
+            require(!highlighted(first) && highlighted(second));
+
+            Method cursorMethod = class_getClassMethod(NSEvent.class, @selector(mouseLocation));
+            IMP cursor = method_setImplementation(cursorMethod, (IMP)fixtureMouseLocation);
+            fixtureCursor = NSMakePoint(NSMidX(bookmarkPanel.frame), NSMidY(bookmarkPanel.frame));
+            moveMenuPointer(controller, controller.view, NSMakePoint(0, 5));
+            [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.20]];
+            require(bookmarkPanel.isVisible && highlighted(bookmarksButton));
+            hoverMenuRow(controller, bookmarksButton);
+            require(bookmarkPanel.isVisible && highlighted(bookmarksButton));
+
+            fixtureCursor = NSMakePoint(-10000, -10000);
+            moveMenuPointer(controller, controller.view, NSMakePoint(0, 5));
+            hoverMenuRow(controller, recent);
+            hoverMenuRow(controller, bookmarksButton);
+            [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.20]];
+            require(bookmarkPanel.isVisible && !recentPanel.isVisible && highlighted(bookmarksButton));
+            [controller focusBookmarks:nil];
+            NSSearchField *search = [bookmarks valueForKey:@"search"];
+            require(search.currentEditor);
+            moveMenuPointer(controller, controller.view, NSMakePoint(0, 5));
+            [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.20]];
+            require(bookmarkPanel.isVisible && search.currentEditor);
+            method_setImplementation(cursorMethod, cursor);
+            hoverMenuRow(controller, settingsButton);
+            require(!bookmarkPanel.isVisible && highlighted(settingsButton) && !highlighted(bookmarksButton));
+            puts("ok");
+            return 0;
+        }
+        if (argc == 2 && !strcmp(argv[1], "editing-shortcuts")) {
+            [NSApplication sharedApplication];
+            [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+            [NSApp finishLaunching];
+            IMP originalClipboard = beginFixtureClipboard();
+            id editingMonitor = kuriInstallTextEditingMonitor();
+            settings = [[[KuriSettings alloc] init] autorelease];
+            [settings.window makeKeyAndOrderFront:nil];
+            [settings applyResponse:@{@"kubeconfig_fingerprint": @"fingerprint", @"contexts": @[@"prod"],
+                @"config": @{@"kubernetes": @{@"config_path": @"/tmp/config"},
+                    @"port_forward": @{@"keep_alive_enabled": @YES, @"auto_healing_enabled": @YES}}}];
+            [settings selectTab:@"Network"];
+            NSDictionary *fields = [settings valueForKey:@"fields"];
+            for (NSString *key in @[@"domain", @"port", @"minutes", @"check_seconds", @"min_port", @"max_port"]) {
+                checkEditingShortcuts(fields[key], [key isEqual:@"domain"] ? @"kuri.localhost" : @"1234", NO);
+            }
+            [settings selectTab:@"General"];
+            NSStackView *contexts = [settings valueForKey:@"contexts"];
+            NSStackView *contextRow = contexts.arrangedSubviews.firstObject;
+            [settings openAlias:contextRow.arrangedSubviews[1]];
+            checkEditingShortcuts([settings valueForKey:@"aliasField"], @"my-alias", NO);
+            [settings closeDialog:nil];
+
+            [settings selectTab:@"Bookmark"];
+            KuriBookmarkSettings *bookmarks = [settings valueForKey:@"bookmarks"];
+            NSDictionary *item = @{@"id": @"item", @"name": @"API", @"context": @"prod", @"namespace": @"default",
+                @"service": @"api", @"kubeconfig_path": @"/tmp/config", @"uri_path": @"old"};
+            replyToBookmarkRequest(bookmarkSequence, @"list", @{@"items": @[item]});
+            [bookmarks openEditor:nil];
+            checkEditingShortcuts([bookmarks valueForKey:@"name"], @"my bookmark", NO);
+            checkEditingShortcuts([bookmarks valueForKey:@"uriPath"], @"v1/status", NO);
+            replyToBookmarkRequest(bookmarkSequence, @"contexts", @{@"options": @[@"prod", @"dev"],
+                @"kubeconfig_path": @"/tmp/config", @"kubeconfig_fingerprint": @"file"});
+            NSArray *selects = [bookmarks valueForKey:@"selects"];
+            [selects[0] performClick:nil];
+            KuriBookmarkChoices *choices = [bookmarks valueForKey:@"choices"];
+            checkEditingShortcuts([choices valueForKey:@"search"], @"prod", NO);
+            require([[choices valueForKey:@"filtered"] isEqual:@[@"prod"]]);
+            [settings closeDialog:nil];
+
+            NSTableView *items = [bookmarks valueForKey:@"table"];
+            FixtureBookmarkClick *click = [[[FixtureBookmarkClick alloc] initWithFrame:NSZeroRect] autorelease];
+            click.row = 0;
+            [NSApp sendAction:items.doubleAction to:items.target from:click];
+            checkEditingShortcuts([bookmarks valueForKey:@"name"], @"renamed", NO);
+            checkEditingShortcuts([bookmarks valueForKey:@"uriPath"], @"v2/status", NO);
+            [settings closeDialog:nil];
+            [settings.window orderOut:nil];
+
+            KuriPopover *controller = [[[KuriPopover alloc] init] autorelease];
+            NSWindow *menuWindow = [[[NSWindow alloc] initWithContentRect:NSMakeRect(90, 100, 346, 250)
+                styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO] autorelease];
+            menuWindow.contentView = controller.view;
+            [controller setValue:[[[FixtureShownPopover alloc] init] autorelease] forKey:@"popover"];
+            [controller applyView:@{@"known": @NO}];
+            NSButton *bookmarksButton = [controller valueForKey:@"bookmarkButton"];
+            hoverMenuRow(controller, bookmarksButton);
+            NSPanel *panel = [controller valueForKey:@"bookmarkPanel"];
+            KuriBookmarkMenuView *menu = [controller valueForKey:@"bookmarkMenu"];
+            require(panel.isVisible);
+            replyToBookmarkRequest(bookmarkSequence, @"menu", @{@"rows": @[
+                @{@"id": @"one", @"name": @"Invoices", @"label": @"api.default.prod", @"url": @"http://localhost"},
+                @{@"id": @"two", @"name": @"Other", @"label": @"web.default.prod", @"url": @"http://localhost"}
+            ]});
+            [menu layoutSubtreeIfNeeded];
+            NSSearchField *search = [menu valueForKey:@"search"];
+            NSPoint point = [search convertPoint:NSMakePoint(NSMidX(search.bounds), NSMidY(search.bounds)) toView:nil];
+            NSEvent *up = [NSEvent mouseEventWithType:NSEventTypeLeftMouseUp location:point modifierFlags:0
+                timestamp:0 windowNumber:panel.windowNumber context:nil eventNumber:2 clickCount:1 pressure:0];
+            [NSApp postEvent:up atStart:YES];
+            [NSApp sendEvent:[NSEvent mouseEventWithType:NSEventTypeLeftMouseDown location:point modifierFlags:0
+                timestamp:0 windowNumber:panel.windowNumber context:nil eventNumber:1 clickCount:1 pressure:1]];
+            require(search.currentEditor && panel.firstResponder == search.currentEditor);
+            checkEditingShortcuts(search, @"Invoices", YES);
+            require([[[menu valueForKey:@"visibleRows"] valueForKey:@"id"] isEqual:@[@"one"]]);
+            [controller closeBookmarks];
+            [NSEvent removeMonitor:editingMonitor];
+            endFixtureClipboard(originalClipboard);
+            puts("ok");
+            return 0;
+        }
+        if (argc == 2 && (!strcmp(argv[1], "bookmark-navigation") || !strcmp(argv[1], "bookmark-choice-hover"))) {
+            [NSApplication sharedApplication];
+            [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+            [NSApp finishLaunching];
+            [NSApp activate];
+            settings = [[[KuriSettings alloc] init] autorelease];
+            [settings.window makeKeyAndOrderFront:nil];
+            [settings selectTab:@"Bookmark"];
+            KuriBookmarkSettings *bookmarks = [settings valueForKey:@"bookmarks"];
+            replyToBookmarkRequest(bookmarkSequence, @"list", @{@"items": @[]});
+            [bookmarks openEditor:nil];
+            NSWindow *dialog = [settings valueForKey:@"dialog"];
+            NSRunLoop *loop = NSRunLoop.currentRunLoop;
+            [loop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.03]];
+            NSTextField *name = [bookmarks valueForKey:@"name"];
+            NSTextField *path = [bookmarks valueForKey:@"uriPath"];
+            KuriBookmarkChoices *picker = [bookmarks valueForKey:@"choices"];
+            NSPopover *popover = [picker valueForKey:@"popover"];
+            NSSearchField *search = [picker valueForKey:@"search"];
+            Method keyState = class_getInstanceMethod(NSWindow.class, @selector(isKeyWindow));
+            originalIsKeyWindow = (void *)method_setImplementation(keyState, (IMP)fixtureIsKeyWindow);
+            fixtureKeyWindow = dialog;
+            require(dialog.firstResponder == name.currentEditor);
+            [NSApp sendEvent:windowKeyEvent(dialog, @"\t", 48, 0)];
+            require(!popover.isShown && dialog.firstResponder == name.currentEditor);
+            NSArray *contextOptions = @[@"prod", @"prod-test", @"dev-1", @"dev-2", @"dev-3", @"dev-4",
+                @"dev-5", @"dev-6", @"dev-7", @"dev-8", @"dev-9", @"dev-10"];
+            replyToBookmarkRequest(bookmarkSequence, @"contexts", @{@"options": contextOptions,
+                @"kubeconfig_path": @"/tmp/config", @"kubeconfig_fingerprint": @"file"});
+            require(popover.isShown && [[picker valueForKey:@"field"] integerValue] == 0);
+            NSTableView *table = [picker valueForKey:@"table"];
+            if (!strcmp(argv[1], "bookmark-choice-hover")) {
+                NSPoint rowPoint = [table convertPoint:NSMakePoint(NSMidX([table rectOfRow:1]), NSMidY([table rectOfRow:1])) toView:nil];
+                NSEvent *move = [NSEvent mouseEventWithType:NSEventTypeMouseMoved location:rowPoint modifierFlags:0
+                    timestamp:0 windowNumber:table.window.windowNumber context:nil eventNumber:0 clickCount:0 pressure:0];
+                [table mouseMoved:move];
+                require(table.selectedRow == 1);
+                NSTableRowView *row = [table rowViewAtRow:1 makeIfNecessary:YES];
+                require(row.isSelected && row.interiorBackgroundStyle == NSBackgroundStyleEmphasized);
+                Method locationMethod = class_getInstanceMethod(NSWindow.class, @selector(mouseLocationOutsideOfEventStream));
+                IMP originalLocation = method_setImplementation(locationMethod, (IMP)fixtureMouseLocation);
+                fixtureCursor = rowPoint;
+                NSTextView *editor = (NSTextView *)search.currentEditor;
+                require(editor);
+                [editor insertText:@"prod" replacementRange:NSMakeRange(0, editor.string.length)];
+                require(table.numberOfRows == 2 && table.selectedRow == 1);
+
+                [editor insertText:@"" replacementRange:NSMakeRange(0, editor.string.length)];
+                require(table.numberOfRows == (NSInteger)contextOptions.count && table.selectedRow == 1);
+                [table scrollRowToVisible:table.numberOfRows - 1];
+                NSInteger underPointer = [table rowAtPoint:[table convertPoint:fixtureCursor fromView:nil]];
+                require(underPointer > 1 && table.selectedRow == underPointer);
+                [table scrollRowToVisible:0];
+                method_setImplementation(locationMethod, originalLocation);
+                [table mouseExited:nil];
+                require(table.selectedRow == -1);
+
+                [editor insertText:@"no matches" replacementRange:NSMakeRange(0, editor.string.length)];
+                require(table.numberOfRows == 0 && table.selectedRow == -1);
+                [NSApp sendEvent:windowKeyEvent(search.window, @"\r", 36, 0)];
+                require(popover.isShown && [bookmarkRequest[@"operation"] isEqual:@"contexts"]);
+                [editor insertText:@"" replacementRange:NSMakeRange(0, editor.string.length)];
+                require(table.numberOfRows == (NSInteger)contextOptions.count && table.selectedRow == 0);
+                FixtureBookmarkClick *click = [[[FixtureBookmarkClick alloc] initWithFrame:NSZeroRect] autorelease];
+                click.row = 1;
+                [NSApp sendAction:table.action to:table.target from:click];
+                require([bookmarkRequest[@"context"] isEqual:@"prod-test"]);
+                replyToBookmarkRequest(bookmarkSequence, @"namespaces", @{@"options": @[@"demo"]});
+                require(popover.isShown && [[picker valueForKey:@"field"] integerValue] == 1);
+            } else {
+                [NSApp sendEvent:windowKeyEvent(search.window, @"\r", 36, 0)];
+                require(!popover.isShown && [bookmarkRequest[@"context"] isEqual:@"prod"]);
+                replyToBookmarkRequest(bookmarkSequence, @"namespaces", @{@"options": @[@"default"]});
+                require(popover.isShown && [[picker valueForKey:@"field"] integerValue] == 1);
+                [NSApp sendEvent:windowKeyEvent(search.window, @"\x19", 48, NSEventModifierFlagShift)];
+                require(popover.isShown && [[picker valueForKey:@"field"] integerValue] == 0);
+                [NSApp sendEvent:windowKeyEvent(search.window, @"\t", 48, 0)];
+                require(popover.isShown && [[picker valueForKey:@"field"] integerValue] == 1);
+                [NSApp sendEvent:windowKeyEvent(search.window, @"\r", 36, 0)];
+                uint64_t services = bookmarkSequence;
+                require(!popover.isShown && [bookmarkRequest[@"namespace"] isEqual:@"default"]);
+                [NSApp sendEvent:windowKeyEvent(dialog, @"\x19", 48, NSEventModifierFlagShift)];
+                require(popover.isShown && [[picker valueForKey:@"field"] integerValue] == 0);
+                replyToBookmarkRequest(services, @"services", @{@"options": @[@"api"]});
+                require(popover.isShown && [[picker valueForKey:@"field"] integerValue] == 0);
+                [NSApp sendEvent:windowKeyEvent(search.window, @"\t", 48, 0)];
+                [NSApp sendEvent:windowKeyEvent(search.window, @"\t", 48, 0)];
+                require(popover.isShown && [[picker valueForKey:@"field"] integerValue] == 2);
+                [NSApp sendEvent:windowKeyEvent(search.window, @"\r", 36, 0)];
+                replyToBookmarkRequest(bookmarkSequence, @"ports", @{@"options": @[@"web"]});
+                require(popover.isShown && [[picker valueForKey:@"field"] integerValue] == 3);
+                [NSApp sendEvent:windowKeyEvent(search.window, @"\r", 36, 0)];
+                require(!popover.isShown && path.currentEditor && dialog.firstResponder == path.currentEditor);
+                [NSApp sendEvent:windowKeyEvent(dialog, @"\t", 48, 0)];
+                require(dialog.firstResponder == [bookmarks valueForKey:@"cancel"]);
+                [NSApp sendEvent:windowKeyEvent(dialog, @"\t", 48, 0)];
+                require(dialog.firstResponder == [bookmarks valueForKey:@"confirm"]);
+            }
+            fixtureKeyWindow = nil;
+            method_setImplementation(keyState, (IMP)originalIsKeyWindow);
+            [settings closeDialog:nil];
+            [settings.window orderOut:nil];
+            puts("ok");
+            return 0;
+        }
+        if (argc == 2 && !strcmp(argv[1], "bookmark-edit")) {
+            [NSApplication sharedApplication];
+            settings = [[[TransferFixtureSettings alloc] init] autorelease];
+            [settings selectTab:@"Bookmark"];
+            KuriBookmarkSettings *bookmarks = [settings valueForKey:@"bookmarks"];
+            NSDictionary *saved = @{@"id": @"row", @"name": @"API", @"kubeconfig_path": @"/tmp/config",
+                @"context": @"prod", @"namespace": @"default", @"service": @"api", @"port_name": @"http", @"uri_path": @"health"};
+            replyToBookmarkRequest(bookmarkSequence, @"list", @{@"items": @[saved]});
+            NSTableView *table = [bookmarks valueForKey:@"table"];
+            if (table.target != bookmarks || !table.doubleAction) abort();
+            FixtureBookmarkClick *click = [[[FixtureBookmarkClick alloc] initWithFrame:NSZeroRect] autorelease];
+            click.row = 1;
+            [NSApp sendAction:table.doubleAction to:table.target from:click];
+            if ([settings valueForKey:@"dialog"]) abort();
+            click.row = 0;
+            [NSApp sendAction:table.doubleAction to:table.target from:click];
+            NSWindow *dialog = [settings valueForKey:@"dialog"];
+            NSTextField *name = [bookmarks valueForKey:@"name"], *path = [bookmarks valueForKey:@"uriPath"];
+            NSButton *confirm = [bookmarks valueForKey:@"confirm"];
+            NSArray *selects = [bookmarks valueForKey:@"selects"];
+            if (![dialog.title isEqual:@"Edit Bookmark Item"] || ![confirm.title isEqual:@"Save changes"] ||
+                ![name.stringValue isEqual:@"API"] || ![path.stringValue isEqual:@"health"] ||
+                ![[selects valueForKey:@"title"] isEqual:@[@"prod", @"default", @"api", @"http"]]) abort();
+            replyToBookmarkRequest(bookmarkSequence, @"contexts", @{@"options": @[@"prod"], @"kubeconfig_path": @"/tmp/config",
+                @"kubeconfig_fingerprint": @"fingerprint"});
+            if (![bookmarkRequest[@"context"] isEqual:@"prod"]) abort();
+            replyToBookmarkRequest(bookmarkSequence, @"namespaces", @{@"error": @"Kubernetes is unavailable."});
+            if (!confirm.enabled || ![[selects valueForKey:@"title"] isEqual:@[@"prod", @"default", @"api", @"http"]]) abort();
+            name.stringValue = @"Draft";
+            [settings closeDialog:nil];
+            [NSApp sendAction:table.doubleAction to:table.target from:click];
+            name = [bookmarks valueForKey:@"name"];
+            path = [bookmarks valueForKey:@"uriPath"];
+            if (![name.stringValue isEqual:@"API"] || ![path.stringValue isEqual:@"health"]) abort();
+            path.stringValue = @"status";
+            uint64_t oldOptions = bookmarkSequence;
+            [bookmarks saveItem];
+            if (![bookmarkRequest[@"original"] isEqual:saved] || ![bookmarkRequest[@"uri_path"] isEqual:@"status"] ||
+                ![bookmarkRequest[@"port_name"] isEqual:@"http"] || canceledBookmarkSequence != oldOptions) abort();
+            replyToBookmarkRequest(bookmarkSequence, @"update", @{@"items": @[saved], @"error": @"Could not save."});
+            if (![settings valueForKey:@"dialog"] || ![path.stringValue isEqual:@"status"]) abort();
+            [bookmarks saveItem];
+            NSMutableDictionary *updated = [[saved mutableCopy] autorelease];
+            updated[@"uri_path"] = @"status";
+            replyToBookmarkRequest(bookmarkSequence, @"update", @{@"items": @[updated], @"changed": @YES});
+            if ([settings valueForKey:@"dialog"] || ![[bookmarks valueForKey:@"items"] isEqual:@[updated]]) abort();
+            [NSApp sendAction:table.doubleAction to:table.target from:click];
+            [bookmarks saveItem];
+            replyToBookmarkRequest(bookmarkSequence, @"update", @{@"items": @[updated]});
+            if ([settings valueForKey:@"dialog"]) abort();
+            puts("ok");
+            return 0;
+        }
         if (argc == 2 && (!strcmp(argv[1], "bookmark-editor") || !strcmp(argv[1], "bookmark-table"))) {
             [NSApplication sharedApplication];
             settings = [[[TransferFixtureSettings alloc] init] autorelease];
@@ -299,9 +769,9 @@ int main(int argc, char **argv) {
                         NSStringFromRect(table.visibleRect).UTF8String, scroll.contentView.contentInsets.top, (long)table.numberOfRows);
                     return 1;
                 }
-                if (![[table.tableColumns valueForKey:@"title"] isEqualToArray:@[@"Name", @"Context", @"Namespace", @"Service", @"Port Name"]]) abort();
+                if (![[table.tableColumns valueForKey:@"title"] isEqualToArray:@[@"Name", @"Context", @"Namespace", @"Service", @"Port Name", @"Path"]]) abort();
                 NSMutableArray *rows = [NSMutableArray array];
-                for (int i = 0; i < 9; i++) [rows addObject:@{@"id": [NSString stringWithFormat:@"%d", i], @"name": @"API"}];
+                for (int i = 0; i < 9; i++) [rows addObject:@{@"id": [NSString stringWithFormat:@"%d", i], @"name": @"API", @"uri_path": i == 0 ? @"v1/health" : @""}];
                 replyToBookmarkRequest(bookmarkSequence, @"list", @{@"items": rows});
                 [bookmarks.view layoutSubtreeIfNeeded];
                 if (table.numberOfRows != 9 || NSHeight(scroll.contentView.bounds) - scroll.contentView.contentInsets.top != height ||
@@ -315,7 +785,10 @@ int main(int argc, char **argv) {
                     [settings.window setContentSize:NSMakeSize(490, 410)];
                     [settings.window.contentView layoutSubtreeIfNeeded];
                     NSTextField *name = [table viewAtColumn:0 row:0 makeIfNecessary:YES];
+                    NSTextField *path = [table viewAtColumn:5 row:0 makeIfNecessary:YES];
+                    NSTextField *emptyPath = [table viewAtColumn:5 row:1 makeIfNecessary:YES];
                     if (!table.usesAlternatingRowBackgroundColors || ![name.stringValue isEqual:@"API"] ||
+                        ![path.stringValue isEqual:@"/v1/health"] || emptyPath.stringValue.length ||
                         NSHeight(scroll.contentView.bounds) - scroll.contentView.contentInsets.top != height) abort();
                 }
                 NSRect header = table.headerView.superview.frame;
@@ -386,20 +859,24 @@ int main(int argc, char **argv) {
                 for (NSButton *select in selects) {
                     if (NSWidth(select.frame) != NSWidth(name.frame) || NSWidth(select.frame) < 200) abort();
                 }
+                NSTextField *uriPath = [bookmarks valueForKey:@"uriPath"];
+                if (uriPath.stringValue.length || NSWidth(uriPath.frame) != NSWidth(name.frame)) abort();
                 name.stringValue = @"Shared name";
-                [bookmarks addItem];
-                if (![bookmarkRequest[@"name"] isEqual:name.stringValue] || ![bookmarkRequest[@"context"] isEqual:@"preview"]) abort();
+                uriPath.stringValue = @" /v1/health/ ";
+                [bookmarks saveItem];
+                if (![bookmarkRequest[@"name"] isEqual:name.stringValue] || ![bookmarkRequest[@"context"] isEqual:@"preview"] ||
+                    ![bookmarkRequest[@"uri_path"] isEqual:uriPath.stringValue]) abort();
                 [settings closeDialog:nil];
                 if (![settings valueForKey:@"dialog"] || canceledBookmarkRequests != 2) abort();
                 replyToBookmarkRequest(bookmarkSequence, @"add", @{@"error": @"Choose a Port Name."});
                 NSTextField *status = [bookmarks valueForKey:@"editorStatus"];
                 if (![settings valueForKey:@"dialog"] || ![status.stringValue isEqual:@"Choose a Port Name."]) abort();
                 [bookmarks choose:@"web" forField:3];
-                [bookmarks addItem];
+                [bookmarks saveItem];
                 if (![bookmarkRequest[@"port_name"] isEqual:@"web"]) abort();
                 replyToBookmarkRequest(bookmarkSequence, @"add", @{@"duplicate": @YES});
                 if (![settings valueForKey:@"dialog"] || !status.hidden || ![name.stringValue isEqual:@"Shared name"]) abort();
-                [bookmarks addItem];
+                [bookmarks saveItem];
                 replyToBookmarkRequest(bookmarkSequence, @"add", @{@"changed": @YES, @"items": @[@{@"id": @"new"}]});
                 if ([settings valueForKey:@"dialog"]) abort();
             }

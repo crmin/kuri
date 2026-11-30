@@ -18,7 +18,7 @@ uint64_t kuriRequestBookmarks(NSDictionary *request, void (^reply)(NSDictionary 
 - (instancetype)initWithSettings:(KuriSettings *)settings;
 - (void)setAvailable:(BOOL)available;
 - (void)reload;
-- (void)addItem;
+- (void)saveItem;
 - (void)endEditing;
 @end
 #endif

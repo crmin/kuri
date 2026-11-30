@@ -9,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
+	"unicode"
 
 	"go.yaml.in/yaml/v3"
 )
@@ -31,6 +33,7 @@ func (t BookmarkTarget) In(items []Bookmark) bool {
 type Bookmark struct {
 	ID             string `json:"id" yaml:"id"`
 	Name           string `json:"name,omitempty" yaml:"name,omitempty"`
+	URIPath        string `json:"uri_path,omitempty" yaml:"uri_path,omitempty"`
 	KubeconfigPath string `json:"kubeconfig_path" yaml:"kubeconfig_path"`
 	BookmarkTarget `yaml:",inline"`
 }
@@ -72,6 +75,12 @@ func (s Store) ReadBookmarks() ([]Bookmark, error) {
 	return items, nil
 }
 
+func trimBookmarkURIPath(path string) string {
+	return strings.TrimFunc(path, func(r rune) bool {
+		return r == '/' || unicode.IsSpace(r)
+	})
+}
+
 // AddBookmark checks uniqueness under the same lock as the write. verify may
 // recheck local settings under the lock.
 func (s Store) AddBookmark(ctx context.Context, item Bookmark, verify func() error) ([]Bookmark, bool, error) {
@@ -80,6 +89,7 @@ func (s Store) AddBookmark(ctx context.Context, item Bookmark, verify func() err
 			return items, nil
 		}
 		item.ID = rand.Text()
+		item.URIPath = trimBookmarkURIPath(item.URIPath)
 		if !item.valid() {
 			return items, errors.New("Choose a context, namespace, and service.")
 		}
@@ -89,6 +99,36 @@ func (s Store) AddBookmark(ctx context.Context, item Bookmark, verify func() err
 			}
 		}
 		return append(items, item), nil
+	})
+}
+
+// UpdateBookmark compares the saved row with the editor's snapshot under the write lock.
+func (s Store) UpdateBookmark(ctx context.Context, original, item Bookmark, verify func() error) ([]Bookmark, bool, error) {
+	item.ID = original.ID
+	item.URIPath = trimBookmarkURIPath(item.URIPath)
+	return s.updateBookmarks(ctx, func(items []Bookmark) ([]Bookmark, error) {
+		index := slices.IndexFunc(items, func(candidate Bookmark) bool { return candidate.ID == original.ID })
+		if index < 0 || items[index] != original {
+			return items, errors.New("This bookmark changed or was removed. Close the editor and reopen the bookmark.")
+		}
+		if item == original {
+			return items, nil
+		}
+		if !item.valid() {
+			return items, errors.New("Choose a context, namespace, and service.")
+		}
+		if slices.ContainsFunc(items, func(candidate Bookmark) bool {
+			return candidate.ID != item.ID && candidate.BookmarkTarget == item.BookmarkTarget
+		}) {
+			return items, errors.New("Another bookmark already uses this service and port.")
+		}
+		if verify != nil {
+			if err := verify(); err != nil {
+				return items, err
+			}
+		}
+		items[index] = item
+		return items, nil
 	})
 }
 

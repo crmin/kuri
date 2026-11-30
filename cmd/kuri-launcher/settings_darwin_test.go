@@ -84,6 +84,42 @@ func TestAddBookmarkDialog(t *testing.T) {
 	}
 }
 
+func TestTextInputEditingShortcuts(t *testing.T) {
+	if got := strings.TrimSpace(string(settingsFixtureOutput(t, "editing-shortcuts"))); got != "ok" {
+		t.Fatalf("editing shortcuts: %q", got)
+	}
+}
+
+func TestBookmarkEditorKeyboardNavigation(t *testing.T) {
+	if got := strings.TrimSpace(string(settingsFixtureOutput(t, "bookmark-navigation"))); got != "ok" {
+		t.Fatalf("bookmark navigation: %q", got)
+	}
+}
+
+func TestBookmarkChoiceHover(t *testing.T) {
+	if got := strings.TrimSpace(string(settingsFixtureOutput(t, "bookmark-choice-hover"))); got != "ok" {
+		t.Fatalf("bookmark choice hover: %q", got)
+	}
+}
+
+func TestEditBookmarkDialog(t *testing.T) {
+	if got := strings.TrimSpace(string(settingsFixtureOutput(t, "bookmark-edit"))); got != "ok" {
+		t.Fatalf("bookmark edit: %q", got)
+	}
+}
+
+func TestServiceCopyFeedbackDuration(t *testing.T) {
+	if got := strings.TrimSpace(string(settingsFixtureOutput(t, "copy-feedback"))); got != "ok" {
+		t.Fatalf("service copy feedback: %q", got)
+	}
+}
+
+func TestServiceMenuImmediateHover(t *testing.T) {
+	if got := strings.TrimSpace(string(settingsFixtureOutput(t, "menu-hover"))); got != "ok" {
+		t.Fatalf("service menu hover: %q", got)
+	}
+}
+
 func TestBookmarkedServicesPopover(t *testing.T) {
 	if got := strings.TrimSpace(string(settingsFixtureOutput(t, "bookmark-menu"))); got != "ok" {
 		t.Fatalf("bookmark menu: %q", got)
