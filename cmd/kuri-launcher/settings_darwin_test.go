@@ -108,6 +108,12 @@ func TestEditBookmarkDialog(t *testing.T) {
 	}
 }
 
+func TestServiceCopyFeedbackDuration(t *testing.T) {
+	if got := strings.TrimSpace(string(settingsFixtureOutput(t, "copy-feedback"))); got != "ok" {
+		t.Fatalf("service copy feedback: %q", got)
+	}
+}
+
 func TestServiceMenuImmediateHover(t *testing.T) {
 	if got := strings.TrimSpace(string(settingsFixtureOutput(t, "menu-hover"))); got != "ok" {
 		t.Fatalf("service menu hover: %q", got)

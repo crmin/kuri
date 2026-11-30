@@ -212,12 +212,31 @@ static BOOL fixtureIsKeyWindow(NSWindow *window, SEL command) {
 - (void)focusBookmarks:(id)sender;
 - (void)closeBookmarks;
 - (void)showRecent:(id)sender;
+- (void)closeRecent;
+- (NSEvent *)handleKey:(NSEvent *)event;
 @end
 
 @interface KuriBookmarkMenuView : NSView
 - (void)filter;
 - (void)copyRow:(NSInteger)position pasteboard:(NSPasteboard *)pasteboard;
 @end
+
+static void runEventsFor(NSTimeInterval seconds) {
+    [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:seconds]];
+}
+
+static void checkCopyFeedback(NSButton *row, NSString *title, NSString *url) {
+    require([row.title isEqual:title]);
+    [NSApp sendAction:row.action to:row.target from:row];
+    require([row.title isEqual:@"Copied"] && [[fixtureClipboard stringForType:NSPasteboardTypeString] isEqual:url]);
+    runEventsFor(0.23);
+    require([row.title isEqual:@"Copied"]);
+    [NSApp sendAction:row.action to:row.target from:row];
+    runEventsFor(0.33);
+    require([row.title isEqual:@"Copied"]);
+    runEventsFor(0.36);
+    require([row.title isEqual:title]);
+}
 
 void kuriGoAction(int action) { abort(); }
 void kuriGoReady(void) { abort(); }
@@ -313,7 +332,7 @@ int main(int argc, char **argv) {
             [menu layoutSubtreeIfNeeded];
             first = [table viewAtColumn:0 row:0 makeIfNecessary:YES];
             if (![first.title isEqual:@"Copied"]) abort();
-            [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:1.1]];
+            runEventsFor(0.70);
             if (![first.title isEqual:@"Alpha Shared (web.api.namespace.live)"]) abort();
             if ([table rowForView:first] != 0) abort();
             NSMutableArray *many = [NSMutableArray arrayWithArray:services];
@@ -347,6 +366,44 @@ int main(int argc, char **argv) {
             NSTextField *status = [menu valueForKey:@"status"];
             if (status.hidden || ![status.stringValue isEqual:@"Could not read bookmarks."]) abort();
             [controller closeBookmarks];
+            puts("ok");
+            return 0;
+        }
+        if (argc == 2 && !strcmp(argv[1], "copy-feedback")) {
+            [NSApplication sharedApplication];
+            IMP originalClipboard = beginFixtureClipboard();
+            KuriPopover *controller = [[[KuriPopover alloc] init] autorelease];
+            NSWindow *window = [[[NSWindow alloc] initWithContentRect:NSMakeRect(90, 100, 346, 250)
+                styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO] autorelease];
+            window.contentView = controller.view;
+            [controller setValue:[[[FixtureShownPopover alloc] init] autorelease] forKey:@"popover"];
+            NSString *url = @"http://api.default.prod.kuri.localhost/v1/status";
+            NSArray *rows = @[@{@"id": @"one", @"name": @"API", @"label": @"api.default.prod", @"url": url}];
+            [controller applyView:@{@"known": @YES, @"mode": @"stopped", @"recent_available": @YES, @"rows": rows}];
+            hoverMenuRow(controller, [controller valueForKey:@"recentButton"]);
+            NSPanel *recentPanel = [controller valueForKey:@"recentPanel"];
+            NSButton *recentRow = [[controller valueForKey:@"rowButtons"] objectForKey:@"one"];
+            checkCopyFeedback(recentRow, @"api.default.prod", url);
+            [fixtureClipboard clearContents];
+            [controller handleKey:windowKeyEvent(recentPanel, @"\uf701", 125, 0)];
+            [controller handleKey:windowKeyEvent(recentPanel, @"\r", 36, 0)];
+            require([recentRow.title isEqual:@"Copied"] && [[fixtureClipboard stringForType:NSPasteboardTypeString] isEqual:url]);
+
+            hoverMenuRow(controller, [controller valueForKey:@"bookmarkButton"]);
+            NSPanel *bookmarkPanel = [controller valueForKey:@"bookmarkPanel"];
+            replyToBookmarkRequest(bookmarkSequence, @"menu", @{@"rows": rows});
+            KuriBookmarkMenuView *menu = [controller valueForKey:@"bookmarkMenu"];
+            [menu layoutSubtreeIfNeeded];
+            NSTableView *table = [menu valueForKey:@"table"];
+            NSButton *bookmarkRow = [table viewAtColumn:0 row:0 makeIfNecessary:YES];
+            checkCopyFeedback(bookmarkRow, @"API (api.default.prod)", url);
+            [fixtureClipboard clearContents];
+            [controller handleKey:windowKeyEvent(bookmarkPanel, @"\uf701", 125, 0)];
+            [controller handleKey:windowKeyEvent(bookmarkPanel, @"\r", 36, 0)];
+            require([bookmarkRow.title isEqual:@"Copied"] && [[fixtureClipboard stringForType:NSPasteboardTypeString] isEqual:url]);
+            [controller closeBookmarks];
+            [controller closeRecent];
+            endFixtureClipboard(originalClipboard);
             puts("ok");
             return 0;
         }

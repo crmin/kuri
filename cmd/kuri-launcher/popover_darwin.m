@@ -186,6 +186,7 @@ static const CGFloat width = 346;
 static const CGFloat padding = 13;
 static const CGFloat menuRowHeight = 24;
 static const CGFloat recentInset = 8;
+static const uint64_t copyFeedbackDuration = 500 * NSEC_PER_MSEC;
 
 static NSImage *recentMenuMask(void) {
     CGFloat size = 2 * recentCornerRadius + 1;
@@ -469,7 +470,7 @@ static const CGFloat bookmarkListTop = 42;
     NSUUID *token = NSUUID.UUID;
     self.feedback[key] = token;
     [self refreshVisibleRow:position];
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, copyFeedbackDuration), dispatch_get_main_queue(), ^{
         if (self.feedback[key] != token) return;
         [self.feedback removeObjectForKey:key];
         [self.visibleRows enumerateObjectsUsingBlock:^(NSDictionary *item, NSUInteger index, BOOL *stop) {
@@ -944,7 +945,7 @@ static const CGFloat bookmarkListTop = 42;
         NSString *token = [[NSUUID UUID] UUIDString];
         self.feedback[key] = token;
         [sender setRowTitle:@"Copied"];
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, copyFeedbackDuration), dispatch_get_main_queue(), ^{
             if (![self.feedback[key] isEqualToString:token]) return;
             [self.feedback removeObjectForKey:key];
             for (NSDictionary *current in self.rows) {
