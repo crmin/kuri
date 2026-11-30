@@ -111,6 +111,14 @@ static void replyToBookmarkRequest(uint64_t sequence, NSString *operation, NSDic
 - (void)removeItem:(id)sender;
 @end
 
+@interface FixtureBookmarkClick : NSTableView
+@property(nonatomic) NSInteger row;
+@end
+
+@implementation FixtureBookmarkClick
+- (NSInteger)clickedRow { return self.row; }
+@end
+
 @interface FixtureBookmarkDrag : NSObject
 @property(nonatomic, assign) id draggingSource;
 @property(nonatomic, retain) NSPasteboard *draggingPasteboard;
@@ -280,6 +288,59 @@ int main(int argc, char **argv) {
             puts("ok");
             return 0;
         }
+        if (argc == 2 && !strcmp(argv[1], "bookmark-edit")) {
+            [NSApplication sharedApplication];
+            settings = [[[TransferFixtureSettings alloc] init] autorelease];
+            [settings selectTab:@"Bookmark"];
+            KuriBookmarkSettings *bookmarks = [settings valueForKey:@"bookmarks"];
+            NSDictionary *saved = @{@"id": @"row", @"name": @"API", @"kubeconfig_path": @"/tmp/config",
+                @"context": @"prod", @"namespace": @"default", @"service": @"api", @"port_name": @"http", @"uri_path": @"health"};
+            replyToBookmarkRequest(bookmarkSequence, @"list", @{@"items": @[saved]});
+            NSTableView *table = [bookmarks valueForKey:@"table"];
+            if (table.target != bookmarks || !table.doubleAction) abort();
+            FixtureBookmarkClick *click = [[[FixtureBookmarkClick alloc] initWithFrame:NSZeroRect] autorelease];
+            click.row = 1;
+            [NSApp sendAction:table.doubleAction to:table.target from:click];
+            if ([settings valueForKey:@"dialog"]) abort();
+            click.row = 0;
+            [NSApp sendAction:table.doubleAction to:table.target from:click];
+            NSWindow *dialog = [settings valueForKey:@"dialog"];
+            NSTextField *name = [bookmarks valueForKey:@"name"], *path = [bookmarks valueForKey:@"uriPath"];
+            NSButton *confirm = [bookmarks valueForKey:@"confirm"];
+            NSArray *selects = [bookmarks valueForKey:@"selects"];
+            if (![dialog.title isEqual:@"Edit Bookmark Item"] || ![confirm.title isEqual:@"Save changes"] ||
+                ![name.stringValue isEqual:@"API"] || ![path.stringValue isEqual:@"health"] ||
+                ![[selects valueForKey:@"title"] isEqual:@[@"prod", @"default", @"api", @"http"]]) abort();
+            replyToBookmarkRequest(bookmarkSequence, @"contexts", @{@"options": @[@"prod"], @"kubeconfig_path": @"/tmp/config",
+                @"kubeconfig_fingerprint": @"fingerprint"});
+            if (![bookmarkRequest[@"context"] isEqual:@"prod"]) abort();
+            replyToBookmarkRequest(bookmarkSequence, @"namespaces", @{@"error": @"Kubernetes is unavailable."});
+            if (!confirm.enabled || ![[selects valueForKey:@"title"] isEqual:@[@"prod", @"default", @"api", @"http"]]) abort();
+            name.stringValue = @"Draft";
+            [settings closeDialog:nil];
+            [NSApp sendAction:table.doubleAction to:table.target from:click];
+            name = [bookmarks valueForKey:@"name"];
+            path = [bookmarks valueForKey:@"uriPath"];
+            if (![name.stringValue isEqual:@"API"] || ![path.stringValue isEqual:@"health"]) abort();
+            path.stringValue = @"status";
+            uint64_t oldOptions = bookmarkSequence;
+            [bookmarks saveItem];
+            if (![bookmarkRequest[@"original"] isEqual:saved] || ![bookmarkRequest[@"uri_path"] isEqual:@"status"] ||
+                ![bookmarkRequest[@"port_name"] isEqual:@"http"] || canceledBookmarkSequence != oldOptions) abort();
+            replyToBookmarkRequest(bookmarkSequence, @"update", @{@"items": @[saved], @"error": @"Could not save."});
+            if (![settings valueForKey:@"dialog"] || ![path.stringValue isEqual:@"status"]) abort();
+            [bookmarks saveItem];
+            NSMutableDictionary *updated = [[saved mutableCopy] autorelease];
+            updated[@"uri_path"] = @"status";
+            replyToBookmarkRequest(bookmarkSequence, @"update", @{@"items": @[updated], @"changed": @YES});
+            if ([settings valueForKey:@"dialog"] || ![[bookmarks valueForKey:@"items"] isEqual:@[updated]]) abort();
+            [NSApp sendAction:table.doubleAction to:table.target from:click];
+            [bookmarks saveItem];
+            replyToBookmarkRequest(bookmarkSequence, @"update", @{@"items": @[updated]});
+            if ([settings valueForKey:@"dialog"]) abort();
+            puts("ok");
+            return 0;
+        }
         if (argc == 2 && (!strcmp(argv[1], "bookmark-editor") || !strcmp(argv[1], "bookmark-table"))) {
             [NSApplication sharedApplication];
             settings = [[[TransferFixtureSettings alloc] init] autorelease];
@@ -393,7 +454,7 @@ int main(int argc, char **argv) {
                 if (uriPath.stringValue.length || NSWidth(uriPath.frame) != NSWidth(name.frame)) abort();
                 name.stringValue = @"Shared name";
                 uriPath.stringValue = @" /v1/health/ ";
-                [bookmarks addItem];
+                [bookmarks saveItem];
                 if (![bookmarkRequest[@"name"] isEqual:name.stringValue] || ![bookmarkRequest[@"context"] isEqual:@"preview"] ||
                     ![bookmarkRequest[@"uri_path"] isEqual:uriPath.stringValue]) abort();
                 [settings closeDialog:nil];
@@ -402,11 +463,11 @@ int main(int argc, char **argv) {
                 NSTextField *status = [bookmarks valueForKey:@"editorStatus"];
                 if (![settings valueForKey:@"dialog"] || ![status.stringValue isEqual:@"Choose a Port Name."]) abort();
                 [bookmarks choose:@"web" forField:3];
-                [bookmarks addItem];
+                [bookmarks saveItem];
                 if (![bookmarkRequest[@"port_name"] isEqual:@"web"]) abort();
                 replyToBookmarkRequest(bookmarkSequence, @"add", @{@"duplicate": @YES});
                 if (![settings valueForKey:@"dialog"] || !status.hidden || ![name.stringValue isEqual:@"Shared name"]) abort();
-                [bookmarks addItem];
+                [bookmarks saveItem];
                 replyToBookmarkRequest(bookmarkSequence, @"add", @{@"changed": @YES, @"items": @[@{@"id": @"new"}]});
                 if ([settings valueForKey:@"dialog"]) abort();
             }

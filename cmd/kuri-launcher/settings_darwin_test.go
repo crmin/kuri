@@ -84,6 +84,12 @@ func TestAddBookmarkDialog(t *testing.T) {
 	}
 }
 
+func TestEditBookmarkDialog(t *testing.T) {
+	if got := strings.TrimSpace(string(settingsFixtureOutput(t, "bookmark-edit"))); got != "ok" {
+		t.Fatalf("bookmark edit: %q", got)
+	}
+}
+
 func TestBookmarkedServicesPopover(t *testing.T) {
 	if got := strings.TrimSpace(string(settingsFixtureOutput(t, "bookmark-menu"))); got != "ok" {
 		t.Fatalf("bookmark menu: %q", got)

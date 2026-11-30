@@ -384,6 +384,91 @@ func TestBookmarkURIPathRoundTrip(t *testing.T) {
 	}
 }
 
+func TestUpdateBookmarkPreservesIDAndOrder(t *testing.T) {
+	home := t.TempDir()
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(corev1.Service{TypeMeta: metav1.TypeMeta{Kind: "Service", APIVersion: "v1"},
+			Spec: corev1.ServiceSpec{Ports: []corev1.ServicePort{{Name: "http", Port: 80}}}})
+	}))
+	defer server.Close()
+	path := bookmarkTestConfig(t, home, server.URL)
+	store := settings.NewStore(home)
+	for _, service := range []string{"api", "web"} {
+		_, _, err := store.AddBookmark(t.Context(), settings.Bookmark{KubeconfigPath: path, Name: service,
+			BookmarkTarget: settings.BookmarkTarget{Context: "prod", Namespace: "default", Service: service}}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	items, err := store.ReadBookmarks()
+	if err != nil {
+		t.Fatal(err)
+	}
+	original, other := items[0], items[1]
+	id := original.ID
+	run := func(before settings.Bookmark, name, uri, service, port, fingerprint string) bookmarkReply {
+		t.Helper()
+		request, err := json.Marshal(map[string]any{
+			"operation": "update", "original": before, "name": name, "uri_path": uri,
+			"context": "prod", "namespace": "default", "service": service, "port_name": port,
+			"kubeconfig_path": path, "kubeconfig_fingerprint": fingerprint,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var output bytes.Buffer
+		if err := runBookmarks(t.Context(), home, bytes.NewReader(request), &output); err != nil {
+			t.Fatal(err)
+		}
+		var reply bookmarkReply
+		if err := json.Unmarshal(output.Bytes(), &reply); err != nil {
+			t.Fatal(err)
+		}
+		return reply
+	}
+	order := []string{other.ID, id}
+	if _, changed, err := store.ReorderBookmarks(t.Context(), []string{id, other.ID}, order); err != nil || !changed {
+		t.Fatalf("reorder before save: %v, changed=%v", err, changed)
+	}
+	catalog := handleBookmarks(t.Context(), store, bookmarkRequest{Operation: "contexts"})
+	fingerprint := catalog.KubeconfigFingerprint
+	if reply := run(original, "New", " / status / ", "api", "", ""); reply.Error != "" || !reply.Changed ||
+		len(reply.Items) != 2 || reply.Items[0] != other || reply.Items[1].ID != id ||
+		reply.Items[1].URIPath != "status" || reply.Items[1].KubeconfigPath != path || requests.Load() != 0 {
+		t.Fatalf("metadata-only response: %+v, requests=%d", reply, requests.Load())
+	} else {
+		items = reply.Items
+	}
+	current := items[1]
+	if reply := run(current, "New", "status", "api", "", ""); reply.Error != "" || reply.Changed || !slices.Equal(reply.Items, items) {
+		t.Fatalf("no-op: %+v", reply)
+	}
+	if reply := run(original, "Stale", "", "api", "", ""); reply.Error == "" || reply.Changed {
+		t.Fatalf("stale snapshot accepted: %+v", reply)
+	}
+	if reply := run(current, "New", "status", "web", "", fingerprint); reply.Error == "" || reply.Changed {
+		t.Fatalf("duplicate target accepted: %+v", reply)
+	}
+	if reply := run(current, "New", "status", "other", "missing", fingerprint); reply.Error == "" || reply.Changed {
+		t.Fatalf("invalid port accepted: %+v", reply)
+	}
+	if reply := run(current, "New", "status", "other", "http", fingerprint); reply.Error != "" || !reply.Changed ||
+		len(reply.Items) != 2 || reply.Items[1].ID != id || reply.Items[1].Service != "other" || reply.Items[1].PortName != "http" {
+		t.Fatalf("valid edit: %+v", reply)
+	} else {
+		current = reply.Items[1]
+	}
+	if _, changed, err := store.RemoveBookmark(t.Context(), id); err != nil || !changed {
+		t.Fatalf("remove: %v, changed=%v", err, changed)
+	}
+	if reply := run(current, "Restore", "status", "other", "http", ""); reply.Error == "" || reply.Changed {
+		t.Fatalf("deleted item updated: %+v", reply)
+	}
+}
+
 func TestBookmarkMenuWithoutDaemon(t *testing.T) {
 	home := t.TempDir()
 	path := bookmarkTestConfig(t, home, "http://127.0.0.1:1")

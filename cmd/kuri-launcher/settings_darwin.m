@@ -721,7 +721,7 @@ static NSString *settingsString(id value) {
     [self.window makeKeyAndOrderFront:nil];
 }
 
-- (void)submitBookmark:(id)sender { [self.bookmarks addItem]; }
+- (void)submitBookmark:(id)sender { [self.bookmarks saveItem]; }
 
 static NSArray *settingsTransferGroups(void) {
     return @[

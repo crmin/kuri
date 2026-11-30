@@ -102,6 +102,36 @@ func (s Store) AddBookmark(ctx context.Context, item Bookmark, verify func() err
 	})
 }
 
+// UpdateBookmark compares the saved row with the editor's snapshot under the write lock.
+func (s Store) UpdateBookmark(ctx context.Context, original, item Bookmark, verify func() error) ([]Bookmark, bool, error) {
+	item.ID = original.ID
+	item.URIPath = trimBookmarkURIPath(item.URIPath)
+	return s.updateBookmarks(ctx, func(items []Bookmark) ([]Bookmark, error) {
+		index := slices.IndexFunc(items, func(candidate Bookmark) bool { return candidate.ID == original.ID })
+		if index < 0 || items[index] != original {
+			return items, errors.New("This bookmark changed or was removed. Close the editor and reopen the bookmark.")
+		}
+		if item == original {
+			return items, nil
+		}
+		if !item.valid() {
+			return items, errors.New("Choose a context, namespace, and service.")
+		}
+		if slices.ContainsFunc(items, func(candidate Bookmark) bool {
+			return candidate.ID != item.ID && candidate.BookmarkTarget == item.BookmarkTarget
+		}) {
+			return items, errors.New("Another bookmark already uses this service and port.")
+		}
+		if verify != nil {
+			if err := verify(); err != nil {
+				return items, err
+			}
+		}
+		items[index] = item
+		return items, nil
+	})
+}
+
 func (s Store) RemoveBookmark(ctx context.Context, id string) ([]Bookmark, bool, error) {
 	return s.updateBookmarks(ctx, func(items []Bookmark) ([]Bookmark, error) {
 		index := slices.IndexFunc(items, func(item Bookmark) bool { return item.ID == id })

@@ -16,14 +16,15 @@ import (
 )
 
 type bookmarkRequest struct {
-	Operation             string   `json:"operation"`
-	ID                    string   `json:"id,omitempty"`
-	Name                  string   `json:"name,omitempty"`
-	URIPath               string   `json:"uri_path,omitempty"`
-	KubeconfigPath        string   `json:"kubeconfig_path,omitempty"`
-	KubeconfigFingerprint string   `json:"kubeconfig_fingerprint,omitempty"`
-	Before                []string `json:"before,omitempty"`
-	Order                 []string `json:"order,omitempty"`
+	Operation             string             `json:"operation"`
+	ID                    string             `json:"id,omitempty"`
+	Name                  string             `json:"name,omitempty"`
+	URIPath               string             `json:"uri_path,omitempty"`
+	KubeconfigPath        string             `json:"kubeconfig_path,omitempty"`
+	KubeconfigFingerprint string             `json:"kubeconfig_fingerprint,omitempty"`
+	Before                []string           `json:"before,omitempty"`
+	Order                 []string           `json:"order,omitempty"`
+	Original              *settings.Bookmark `json:"original,omitempty"`
 	settings.BookmarkTarget
 }
 
@@ -71,6 +72,8 @@ func handleBookmarks(ctx context.Context, store settings.Store, req bookmarkRequ
 		return bookmarkMenu(store)
 	case "add":
 		return addBookmark(ctx, store, req)
+	case "update":
+		return updateBookmark(ctx, store, req)
 	case "remove":
 		reply.Items, reply.Changed, err = store.RemoveBookmark(ctx, req.ID)
 	case "reorder":
@@ -186,37 +189,13 @@ func addBookmark(ctx context.Context, store settings.Store, req bookmarkRequest)
 	if req.BookmarkTarget.In(items) {
 		return bookmarkReply{Duplicate: true}
 	}
-	cfg, kube, err := bookmarkKubeconfig(store, req)
+	verify, err := validateBookmarkTarget(ctx, store, req)
 	if err != nil {
 		return bookmarkFailure(err)
-	}
-	finish, err := startBookmarkCredentials(ctx, kube)
-	if err != nil {
-		return bookmarkFailure(err)
-	}
-	defer finish()
-	ports, err := kube.BookmarkPorts(ctx, req.BookmarkTarget)
-	if err != nil {
-		return bookmarkLookupFailure(ctx, err)
-	}
-	if _, err := route.ChooseServicePort(ports, route.Selector{PortName: req.PortName}); err != nil {
-		switch {
-		case req.PortName != "":
-			return bookmarkFailure(errors.New("The selected TCP port is unavailable. Choose another Port Name."))
-		case !slices.ContainsFunc(ports, route.IsTCPServicePort):
-			return bookmarkFailure(errors.New("This service has no TCP ports. Choose another service."))
-		case len(ports) > 1:
-			return bookmarkFailure(errors.New("This service has multiple ports. Select a Port Name."))
-		default:
-			return bookmarkFailure(err)
-		}
 	}
 	items, changed, err := store.AddBookmark(ctx, settings.Bookmark{
-		Name: req.Name, URIPath: req.URIPath, KubeconfigPath: cfg.Kubernetes.ConfigPath, BookmarkTarget: req.BookmarkTarget,
-	}, func() error {
-		_, _, err := bookmarkKubeconfig(store, req)
-		return err
-	})
+		Name: req.Name, URIPath: req.URIPath, KubeconfigPath: req.KubeconfigPath, BookmarkTarget: req.BookmarkTarget,
+	}, verify)
 	if err != nil {
 		return bookmarkFailure(err)
 	}
@@ -224,6 +203,68 @@ func addBookmark(ctx context.Context, store settings.Store, req bookmarkRequest)
 		return bookmarkReply{Duplicate: true}
 	}
 	return bookmarkReply{Items: items, Changed: true}
+}
+
+func updateBookmark(ctx context.Context, store settings.Store, req bookmarkRequest) bookmarkReply {
+	if req.Original == nil || req.Original.ID == "" {
+		return bookmarkFailure(errors.New("Choose a bookmark to edit."))
+	}
+	if !req.BookmarkTarget.Valid() {
+		return bookmarkFailure(errors.New("Choose a context, namespace, and service."))
+	}
+	item := *req.Original
+	item.Name, item.URIPath = req.Name, req.URIPath
+	var verify func() error
+	if item.BookmarkTarget != req.BookmarkTarget {
+		var err error
+		verify, err = validateBookmarkTarget(ctx, store, req)
+		if err != nil {
+			return bookmarkFailure(err)
+		}
+		item.BookmarkTarget, item.KubeconfigPath = req.BookmarkTarget, req.KubeconfigPath
+	}
+	items, changed, err := store.UpdateBookmark(ctx, *req.Original, item, verify)
+	if err != nil {
+		reply := bookmarkFailure(err)
+		reply.Items = items
+		return reply
+	}
+	return bookmarkReply{Items: items, Changed: changed}
+}
+
+func validateBookmarkTarget(ctx context.Context, store settings.Store, req bookmarkRequest) (func() error, error) {
+	_, kube, err := bookmarkKubeconfig(store, req)
+	if err != nil {
+		return nil, err
+	}
+	finish, err := startBookmarkCredentials(ctx, kube)
+	if err != nil {
+		return nil, err
+	}
+	defer finish()
+	ports, err := kube.BookmarkPorts(ctx, req.BookmarkTarget)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, err
+	}
+	if _, err := route.ChooseServicePort(ports, route.Selector{PortName: req.PortName}); err != nil {
+		switch {
+		case req.PortName != "":
+			return nil, errors.New("The selected TCP port is unavailable. Choose another Port Name.")
+		case !slices.ContainsFunc(ports, route.IsTCPServicePort):
+			return nil, errors.New("This service has no TCP ports. Choose another service.")
+		case len(ports) > 1:
+			return nil, errors.New("This service has multiple ports. Select a Port Name.")
+		default:
+			return nil, err
+		}
+	}
+	return func() error {
+		_, _, err := bookmarkKubeconfig(store, req)
+		return err
+	}, nil
 }
 
 func bookmarkMenu(store settings.Store) bookmarkReply {

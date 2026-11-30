@@ -265,9 +265,11 @@ static NSScrollView *bookmarkTableScroll(NSTableView *table) {
 @property(nonatomic, retain) NSMutableDictionary<NSString *, NSString *> *selection;
 @property(nonatomic, retain) NSMutableDictionary<NSString *, NSArray *> *options;
 @property(nonatomic, copy) NSDictionary *kubeconfig;
+@property(nonatomic, copy) NSDictionary *originalItem;
 @property(nonatomic) NSUInteger editorRequest;
 @property(nonatomic) uint64_t optionRequest;
 @property(nonatomic) BOOL loadingOptions;
+@property(nonatomic) BOOL loadingSavedOptions;
 @property(nonatomic) BOOL saving;
 @end
 
@@ -307,6 +309,8 @@ static NSScrollView *bookmarkTableScroll(NSTableView *table) {
     }
     self.table.dataSource = self;
     self.table.delegate = self;
+    self.table.target = self;
+    self.table.doubleAction = @selector(editItem:);
     [self.table registerForDraggedTypes:@[bookmarkDragType]];
     [self.table setDraggingSourceOperationMask:NSDragOperationMove forLocal:YES];
 
@@ -456,10 +460,22 @@ static NSScrollView *bookmarkTableScroll(NSTableView *table) {
 }
 
 - (void)openEditor:(NSButton *)sender {
-    if (!self.add.enabled) return;
-    NSStackView *body = [self.settings createDialog:@"Add Bookmark Item" size:NSMakeSize(480, 320)];
+    [self openEditorForItem:nil];
+}
+
+- (void)editItem:(NSTableView *)sender {
+    NSInteger row = sender.clickedRow;
+    if (row >= 0 && row < (NSInteger)self.items.count) [self openEditorForItem:self.items[row]];
+}
+
+- (void)openEditorForItem:(NSDictionary *)item {
+    if (!self.add.enabled || self.selects) return;
+    self.originalItem = item;
+    NSStackView *body = [self.settings createDialog:(item ? @"Edit Bookmark Item" : @"Add Bookmark Item")
+        size:NSMakeSize(480, 320)];
     self.name = [[[NSTextField alloc] initWithFrame:NSZeroRect] autorelease];
     self.name.identifier = @"bookmark-name";
+    self.name.stringValue = bookmarkString(item[@"name"]);
     [self.name setAccessibilityLabel:@"Name"];
     [self addEditorRow:@"Name" optional:YES control:self.name to:body];
     NSMutableArray *selects = [NSMutableArray array];
@@ -480,20 +496,39 @@ static NSScrollView *bookmarkTableScroll(NSTableView *table) {
     self.selects = selects;
     self.uriPath = [[[NSTextField alloc] initWithFrame:NSZeroRect] autorelease];
     self.uriPath.identifier = @"bookmark-uri-path";
+    self.uriPath.stringValue = bookmarkString(item[@"uri_path"]);
     [self.uriPath setAccessibilityLabel:@"URI Path"];
     [self addEditorRow:@"URI Path" optional:YES control:self.uriPath to:body];
     self.editorStatus = bookmarkDetail(@"");
     self.editorStatus.hidden = YES;
     bookmarkAddFullWidth(body, self.editorStatus);
-    NSStackView *actions = [self.settings dialogActions:@"Add item" action:@selector(submitBookmark:) in:body];
+    NSStackView *actions = [self.settings dialogActions:(item ? @"Save changes" : @"Add item")
+        action:@selector(submitBookmark:) in:body];
     self.cancel = (NSButton *)actions.arrangedSubviews[1];
     self.confirm = (NSButton *)actions.arrangedSubviews.lastObject;
     self.selection = [NSMutableDictionary dictionary];
+    [self restoreSavedSelection];
     self.options = [NSMutableDictionary dictionary];
     self.choices = [[[KuriBookmarkChoices alloc] init] autorelease];
     self.choices.owner = self;
     [self.settings showDialog];
+    [body.window makeFirstResponder:self.name];
     [self loadField:0];
+}
+
+- (void)restoreSavedSelection {
+    [self.selection removeAllObjects];
+    self.loadingSavedOptions = self.originalItem != nil;
+    if (!self.originalItem) return;
+    for (NSString *field in bookmarkFields()) self.selection[field] = bookmarkString(self.originalItem[field]);
+}
+
+- (BOOL)keepsSavedTarget {
+    if (!self.originalItem) return NO;
+    for (NSString *field in bookmarkFields()) {
+        if (![bookmarkString(self.selection[field]) isEqualToString:bookmarkString(self.originalItem[field])]) return NO;
+    }
+    return YES;
 }
 
 - (void)addEditorRow:(NSString *)title optional:(BOOL)optional control:(NSControl *)control to:(NSStackView *)body {
@@ -520,13 +555,24 @@ static NSScrollView *bookmarkTableScroll(NSTableView *table) {
 - (void)choose:(NSString *)choice forField:(NSInteger)field {
     if (!self.selects || self.saving) return;
     NSArray *keys = bookmarkFields();
+    BOOL nextIsSelect = field + 1 < (NSInteger)keys.count;
+    BOOL switchingCatalog = field == 0 && self.loadingSavedOptions == NO && self.originalItem &&
+        ![self.kubeconfig[@"kubeconfig_path"] isEqual:self.originalItem[@"kubeconfig_path"]] && !self.options[keys[1]];
+    if ([self.selection[keys[field]] isEqualToString:choice] && !switchingCatalog) {
+        if (nextIsSelect && ![self.options[keys[field + 1]] count] && !self.loadingOptions) {
+            self.loadingSavedOptions = [self keepsSavedTarget];
+            [self loadField:field + 1];
+        }
+        return;
+    }
+    self.loadingSavedOptions = NO;
     self.selection[keys[field]] = choice;
     for (NSInteger child = field + 1; child < (NSInteger)keys.count; child++) {
         [self.selection removeObjectForKey:keys[child]];
         [self.options removeObjectForKey:keys[child]];
     }
     [self showEditorStatus:nil error:NO];
-    if (field + 1 < (NSInteger)keys.count) [self loadField:field + 1];
+    if (nextIsSelect) [self loadField:field + 1];
     else [self refreshEditor];
 }
 
@@ -557,6 +603,18 @@ static NSScrollView *bookmarkTableScroll(NSTableView *table) {
                 @"kubeconfig_fingerprint": bookmarkString(response[@"kubeconfig_fingerprint"])};
         }
         NSString *notice = response[@"error"];
+        BOOL savedCatalog = [self.kubeconfig[@"kubeconfig_path"] isEqual:self.originalItem[@"kubeconfig_path"]];
+        NSString *selected = self.selection[key];
+        if (!notice.length && self.loadingSavedOptions && field == 0 && !savedCatalog)
+            notice = @"Choose a context to use the current kubeconfig.";
+        if (!notice.length && self.loadingSavedOptions && savedCatalog && selected &&
+            [options containsObject:selected] && field + 1 < (NSInteger)bookmarkFields().count) {
+            [self loadField:field + 1];
+            return;
+        }
+        if (!notice.length && self.loadingSavedOptions && selected.length && ![options containsObject:selected])
+            notice = @"A saved selection is unavailable. Choose another option to change it.";
+        self.loadingSavedOptions = NO;
         if (!notice.length && !options.count) notice = @"No options available.";
         if (!notice.length && field == 0 && [self.editorStatus.textColor isEqual:NSColor.systemRedColor])
             notice = self.editorStatus.stringValue;
@@ -567,7 +625,7 @@ static NSScrollView *bookmarkTableScroll(NSTableView *table) {
 
 - (void)reloadEditor:(NSString *)message {
     [self.choices close];
-    [self.selection removeAllObjects];
+    [self restoreSavedSelection];
     [self.options removeAllObjects];
     self.kubeconfig = nil;
     [self showEditorStatus:message error:YES];
@@ -593,20 +651,27 @@ static NSScrollView *bookmarkTableScroll(NSTableView *table) {
     self.name.enabled = !self.saving;
     self.uriPath.enabled = !self.saving;
     self.cancel.enabled = !self.saving;
-    self.confirm.enabled = !self.saving && !self.loadingOptions &&
+    self.confirm.enabled = !self.saving && (!self.loadingOptions || [self keepsSavedTarget]) &&
         [self.selection[@"context"] length] && [self.selection[@"namespace"] length] && [self.selection[@"service"] length];
 }
 
-- (void)addItem {
+- (void)saveItem {
     if (!self.confirm.enabled || self.saving) return;
     [self.choices close];
+    BOOL editing = self.originalItem != nil;
     NSMutableDictionary *request = [NSMutableDictionary dictionaryWithDictionary:self.kubeconfig ?: @{}];
     [request addEntriesFromDictionary:self.selection];
-    request[@"operation"] = @"add";
+    request[@"operation"] = editing ? @"update" : @"add";
+    if (editing) request[@"original"] = self.originalItem;
     NSTextView *nameEditor = (NSTextView *)self.name.currentEditor;
     NSTextView *pathEditor = (NSTextView *)self.uriPath.currentEditor;
     request[@"name"] = nameEditor ? nameEditor.string : self.name.stringValue;
     request[@"uri_path"] = pathEditor ? pathEditor.string : self.uriPath.stringValue;
+    ++self.editorRequest;
+    cancelBookmarkRequest(self.optionRequest);
+    self.optionRequest = 0;
+    self.loadingOptions = NO;
+    self.loadingSavedOptions = NO;
     self.saving = YES;
     ++self.listRequest;
     [self refreshEditor];
@@ -614,16 +679,18 @@ static NSScrollView *bookmarkTableScroll(NSTableView *table) {
         self.saving = NO;
         [self refreshEditor];
         if ([response[@"duplicate"] boolValue]) return;
-        if ([response[@"changed"] boolValue]) {
-            [self showItems:bookmarkArray(response[@"items"])];
-            if (self.items.count) [self.table scrollRowToVisible:self.items.count - 1];
+        BOOL hasItems = [response[@"items"] isKindOfClass:NSArray.class];
+        if (hasItems) [self showItems:response[@"items"]];
+        if (hasItems && ![response[@"error"] length]) {
+            if (!editing && self.items.count) [self.table scrollRowToVisible:self.items.count - 1];
             [self showStatus:nil];
             [self.settings closeDialog:nil];
             [self notifyChange:response];
         } else if ([response[@"refresh"] boolValue]) {
             [self reloadEditor:response[@"error"]];
         } else {
-            [self showEditorStatus:response[@"error"] ?: @"Could not add the bookmark." error:YES];
+            [self showEditorStatus:response[@"error"] ?: (editing ? @"Could not save the bookmark." :
+                @"Could not add the bookmark.") error:YES];
         }
     });
 }
@@ -633,6 +700,7 @@ static NSScrollView *bookmarkTableScroll(NSTableView *table) {
     cancelBookmarkRequest(self.optionRequest);
     self.optionRequest = 0;
     self.loadingOptions = NO;
+    self.loadingSavedOptions = NO;
     [self.choices close];
     self.choices = nil;
     self.name = nil;
@@ -644,6 +712,7 @@ static NSScrollView *bookmarkTableScroll(NSTableView *table) {
     self.selection = nil;
     self.options = nil;
     self.kubeconfig = nil;
+    self.originalItem = nil;
 }
 
 - (void)dealloc {
