@@ -122,7 +122,7 @@ static NSScrollView *bookmarkTableScroll(NSTableView *table) {
 @interface KuriBookmarkChoiceTable : NSTableView
 @property(nonatomic) BOOL followingPointer;
 @property(nonatomic, retain) NSTrackingArea *pointerTrackingArea;
-- (void)updatePointerRow:(NSPoint)locationInWindow;
+- (void)refreshPointerSelection;
 @end
 
 @implementation KuriBookmarkChoiceTable
@@ -140,6 +140,9 @@ static NSScrollView *bookmarkTableScroll(NSTableView *table) {
     if (row == self.selectedRow) return;
     if (row < 0) [self deselectAll:nil];
     else [self selectRowIndexes:[NSIndexSet indexSetWithIndex:row] byExtendingSelection:NO];
+}
+- (void)refreshPointerSelection {
+    if (self.followingPointer) [self updatePointerRow:self.window.mouseLocationOutsideOfEventStream];
 }
 - (void)mouseEntered:(NSEvent *)event { [self mouseMoved:event]; }
 - (void)mouseMoved:(NSEvent *)event {
@@ -212,6 +215,7 @@ static NSScrollView *bookmarkTableScroll(NSTableView *table) {
     [self close];
     self.field = button.tag;
     self.options = options;
+    self.table.followingPointer = NO;
     self.search.stringValue = @"";
     [self filter:@""];
     [self.popover showRelativeToRect:button.bounds ofView:button preferredEdge:NSMaxYEdge];
@@ -233,19 +237,19 @@ static NSScrollView *bookmarkTableScroll(NSTableView *table) {
         if (!query.length || [[self labelForChoice:option] localizedCaseInsensitiveContainsString:query])
             [visible addObject:option];
     }
-    self.table.followingPointer = NO;
     self.filtered = visible;
     [self.table reloadData];
-    if (self.filtered.count) {
-        [self.table selectRowIndexes:[NSIndexSet indexSetWithIndex:0] byExtendingSelection:NO];
-        [self.table scrollRowToVisible:0];
-    } else {
+    if (!visible.count) {
         [self.table deselectAll:nil];
+        return;
     }
+    [self.table scrollRowToVisible:0];
+    if (self.table.followingPointer) [self.table refreshPointerSelection];
+    else [self.table selectRowIndexes:[NSIndexSet indexSetWithIndex:0] byExtendingSelection:NO];
 }
 
 - (void)optionsDidScroll:(NSNotification *)note {
-    if (self.table.followingPointer) [self.table updatePointerRow:self.table.window.mouseLocationOutsideOfEventStream];
+    [self.table refreshPointerSelection];
 }
 
 - (NSInteger)numberOfRowsInTableView:(NSTableView *)tableView { return self.filtered.count; }

@@ -617,7 +617,9 @@ int main(int argc, char **argv) {
             require(dialog.firstResponder == name.currentEditor);
             [NSApp sendEvent:windowKeyEvent(dialog, @"\t", 48, 0)];
             require(!popover.isShown && dialog.firstResponder == name.currentEditor);
-            replyToBookmarkRequest(bookmarkSequence, @"contexts", @{@"options": @[@"prod", @"test"],
+            NSArray *contextOptions = @[@"prod", @"prod-test", @"dev-1", @"dev-2", @"dev-3", @"dev-4",
+                @"dev-5", @"dev-6", @"dev-7", @"dev-8", @"dev-9", @"dev-10"];
+            replyToBookmarkRequest(bookmarkSequence, @"contexts", @{@"options": contextOptions,
                 @"kubeconfig_path": @"/tmp/config", @"kubeconfig_fingerprint": @"file"});
             require(popover.isShown && [[picker valueForKey:@"field"] integerValue] == 0);
             NSTableView *table = [picker valueForKey:@"table"];
@@ -629,21 +631,34 @@ int main(int argc, char **argv) {
                 require(table.selectedRow == 1);
                 NSTableRowView *row = [table rowViewAtRow:1 makeIfNecessary:YES];
                 require(row.isSelected && row.interiorBackgroundStyle == NSBackgroundStyleEmphasized);
+                Method locationMethod = class_getInstanceMethod(NSWindow.class, @selector(mouseLocationOutsideOfEventStream));
+                IMP originalLocation = method_setImplementation(locationMethod, (IMP)fixtureMouseLocation);
+                fixtureCursor = rowPoint;
+                NSTextView *editor = (NSTextView *)search.currentEditor;
+                require(editor);
+                [editor insertText:@"prod" replacementRange:NSMakeRange(0, editor.string.length)];
+                require(table.numberOfRows == 2 && table.selectedRow == 1);
+
+                [editor insertText:@"" replacementRange:NSMakeRange(0, editor.string.length)];
+                require(table.numberOfRows == (NSInteger)contextOptions.count && table.selectedRow == 1);
+                [table scrollRowToVisible:table.numberOfRows - 1];
+                NSInteger underPointer = [table rowAtPoint:[table convertPoint:fixtureCursor fromView:nil]];
+                require(underPointer > 1 && table.selectedRow == underPointer);
+                [table scrollRowToVisible:0];
+                method_setImplementation(locationMethod, originalLocation);
                 [table mouseExited:nil];
                 require(table.selectedRow == -1);
 
-                NSTextView *editor = (NSTextView *)search.currentEditor;
-                require(editor);
                 [editor insertText:@"no matches" replacementRange:NSMakeRange(0, editor.string.length)];
                 require(table.numberOfRows == 0 && table.selectedRow == -1);
                 [NSApp sendEvent:windowKeyEvent(search.window, @"\r", 36, 0)];
                 require(popover.isShown && [bookmarkRequest[@"operation"] isEqual:@"contexts"]);
                 [editor insertText:@"" replacementRange:NSMakeRange(0, editor.string.length)];
-                require(table.numberOfRows == 2);
+                require(table.numberOfRows == (NSInteger)contextOptions.count && table.selectedRow == 0);
                 FixtureBookmarkClick *click = [[[FixtureBookmarkClick alloc] initWithFrame:NSZeroRect] autorelease];
                 click.row = 1;
                 [NSApp sendAction:table.action to:table.target from:click];
-                require([bookmarkRequest[@"context"] isEqual:@"test"]);
+                require([bookmarkRequest[@"context"] isEqual:@"prod-test"]);
                 replyToBookmarkRequest(bookmarkSequence, @"namespaces", @{@"options": @[@"demo"]});
                 require(popover.isShown && [[picker valueForKey:@"field"] integerValue] == 1);
             } else {
