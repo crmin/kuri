@@ -49,6 +49,7 @@ static const CGFloat recentCornerRadius = 12;
 @property(nonatomic) BOOL tracksHover;
 @property(nonatomic) BOOL parentTracksHover;
 @property(nonatomic) BOOL hovered;
+@property(nonatomic) BOOL keyboardSelected;
 @property(nonatomic) BOOL submenuOpen;
 @property(nonatomic, retain) NSTrackingArea *rowTrackingArea;
 @property(nonatomic) SEL hoverAction;
@@ -57,7 +58,9 @@ static const CGFloat recentCornerRadius = 12;
 @end
 
 @implementation KuriPopoverButton
-- (BOOL)showsHighlight { return self.tracksHover && (self.hovered || self.submenuOpen) && self.enabled; }
+- (BOOL)showsHighlight {
+    return self.tracksHover && (self.hovered || self.keyboardSelected || self.submenuOpen) && self.enabled;
+}
 
 - (void)setRowTitle:(NSString *)title {
     NSColor *color = [self showsHighlight] ? NSColor.selectedMenuItemTextColor : NSColor.labelColor;
@@ -87,6 +90,11 @@ static const CGFloat recentCornerRadius = 12;
 - (void)setHovered:(BOOL)hovered {
     if (_hovered == hovered) return;
     _hovered = hovered;
+    if (self.font) [self setRowTitle:self.title];
+}
+- (void)setKeyboardSelected:(BOOL)selected {
+    if (_keyboardSelected == selected) return;
+    _keyboardSelected = selected;
     if (self.font) [self setRowTitle:self.title];
 }
 - (void)drawRect:(NSRect)dirtyRect {
@@ -379,7 +387,7 @@ static const CGFloat bookmarkListTop = 42;
     }
     NSDictionary *row = self.visibleRows[position];
     button.hovered = NO;
-    button.submenuOpen = position == self.focus;
+    button.keyboardSelected = position == self.focus;
     button.secondaryTitle = [NSString stringWithFormat:@"(%@)", row[@"label"]];
     button.enabled = [row[@"url"] length] > 0;
     button.toolTip = row[@"url"] ?: row[@"unavailable"];
@@ -398,18 +406,27 @@ static const CGFloat bookmarkListTop = 42;
     if (position < 0 || position >= (NSInteger)self.visibleRows.count) return;
     KuriPopoverButton *button = [self.table viewAtColumn:0 row:position makeIfNecessary:NO];
     if (!button) return;
-    button.submenuOpen = position == self.focus;
+    button.keyboardSelected = position == self.focus;
     [self renderRow:self.visibleRows[position] button:button];
 }
 
 - (void)hoverBookmarkRow:(KuriPopoverButton *)button {
     if (self.hoveredRow != button) {
         self.hoveredRow.hovered = NO;
-        self.hoveredRow = button;
+        self.hoveredRow = button.enabled ? button : nil;
     }
+    if (!button.enabled) return;
     NSInteger previous = self.focus;
     self.focus = -1;
     [self refreshVisibleRow:previous];
+}
+
+- (NSInteger)activeRow {
+    if (self.hoveredRow.hovered && self.hoveredRow.enabled) {
+        NSInteger hovered = [self.table rowForView:self.hoveredRow];
+        if (hovered >= 0) return hovered;
+    }
+    return self.focus;
 }
 
 - (CGFloat)desiredHeight {
@@ -429,7 +446,7 @@ static const CGFloat bookmarkListTop = 42;
 - (void)controlTextDidChange:(NSNotification *)note { [self filter]; }
 
 - (void)moveFocus:(NSInteger)step {
-    NSInteger index = self.focus;
+    NSInteger index = [self activeRow];
     if (index < 0 && step < 0) index = self.visibleRows.count;
     for (NSInteger next = index + step; next >= 0 && next < (NSInteger)self.visibleRows.count; next += step) {
         if (![self.visibleRows[next][@"url"] length]) continue;
@@ -451,8 +468,10 @@ static const CGFloat bookmarkListTop = 42;
         [self moveFocus:event.keyCode == 126 ? -1 : 1];
         return YES;
     }
-    if ((event.keyCode == 36 || event.keyCode == 76) && self.focus >= 0) {
-        [self copyRow:self.focus pasteboard:NSPasteboard.generalPasteboard];
+    if (event.keyCode == 36 || event.keyCode == 76) {
+        NSInteger index = [self activeRow];
+        if (index < 0) return NO;
+        [self copyRow:index pasteboard:NSPasteboard.generalPasteboard];
         return YES;
     }
     return NO;
@@ -724,10 +743,10 @@ static const CGFloat bookmarkListTop = 42;
 }
 
 - (void)rebuildRows:(NSArray *)rows {
+    self.recentFocus = -1;
     for (NSButton *button in self.rowButtons.allValues) [button removeFromSuperview];
     [self.rowButtons removeAllObjects];
     self.rows = rows;
-    self.recentFocus = -1;
     if (!self.recentPanel) return;
     [self addRecentRows];
 }
@@ -808,9 +827,7 @@ static const CGFloat bookmarkListTop = 42;
     [self.recentPanel.parentWindow removeChildWindow:self.recentPanel];
     [self.recentPanel orderOut:nil];
     self.recentFocus = -1;
-    for (KuriPopoverButton *button in self.rowButtons.allValues) {
-        button.hovered = NO;
-    }
+    [self clearRecentHoverExcept:nil];
     self.recentButton.submenuOpen = NO;
     [self.recentButton setRowTitle:@"Recent Services"];
     self.recentArrow.textColor = NSColor.secondaryLabelColor;
@@ -865,14 +882,34 @@ static const CGFloat bookmarkListTop = 42;
     });
 }
 
+- (KuriPopoverButton *)recentRowAtIndex:(NSInteger)index {
+    if (index < 0 || index >= (NSInteger)self.rows.count) return nil;
+    return self.rowButtons[self.rows[index][@"id"]];
+}
+
+- (void)setRecentFocus:(NSInteger)index {
+    if (_recentFocus == index) return;
+    [self recentRowAtIndex:_recentFocus].keyboardSelected = NO;
+    _recentFocus = index;
+    [self recentRowAtIndex:index].keyboardSelected = YES;
+}
+
+- (NSInteger)activeRecentIndex {
+    if ([self recentRowAtIndex:self.recentFocus].enabled) return self.recentFocus;
+    for (NSInteger index = 0; index < (NSInteger)self.rows.count; index++) {
+        KuriPopoverButton *row = [self recentRowAtIndex:index];
+        if (row.hovered && row.enabled) return index;
+    }
+    return -1;
+}
+
 - (void)moveRecentFocus:(NSInteger)step {
-    NSInteger index = self.recentFocus;
+    NSInteger index = [self activeRecentIndex];
     if (index < 0 && step < 0) index = (NSInteger)self.rows.count;
     for (NSInteger next = index + step; next >= 0 && next < (NSInteger)self.rows.count; next += step) {
-        KuriPopoverButton *candidate = self.rowButtons[self.rows[next][@"id"]];
+        KuriPopoverButton *candidate = [self recentRowAtIndex:next];
         if (!candidate.enabled) continue;
-        [self hoverRecentRow:candidate];
-        candidate.hovered = YES;
+        [self clearRecentHoverExcept:nil];
         self.recentFocus = next;
         [self.recentPanel makeFirstResponder:candidate];
         return;
@@ -880,7 +917,11 @@ static const CGFloat bookmarkListTop = 42;
 }
 
 - (void)hoverRecentRow:(KuriPopoverButton *)button {
-    self.recentFocus = -1;
+    if (button.enabled) self.recentFocus = -1;
+    [self clearRecentHoverExcept:button.enabled ? button : nil];
+}
+
+- (void)clearRecentHoverExcept:(KuriPopoverButton *)button {
     for (KuriPopoverButton *other in self.rowButtons.allValues) {
         if (other != button) other.hovered = NO;
     }
@@ -907,8 +948,10 @@ static const CGFloat bookmarkListTop = 42;
         return nil;
     }
     if (event.window == self.bookmarkPanel) return [self.bookmarkMenu handleKey:event] ? nil : event;
+    BOOL activatesRow = event.keyCode == 36 || event.keyCode == 76;
+    if (self.bookmarkPanel.isVisible && activatesRow && [self.bookmarkMenu handleKey:event]) return nil;
     if (self.view.window.firstResponder == self.bookmarkButton &&
-        (event.keyCode == 124 || event.keyCode == 125 || event.keyCode == 36 || event.keyCode == 76)) {
+        (event.keyCode == 124 || event.keyCode == 125 || activatesRow)) {
         [self focusBookmarks:nil];
         return nil;
     }
@@ -923,10 +966,10 @@ static const CGFloat bookmarkListTop = 42;
             [self.view.window makeFirstResponder:self.recentButton];
             return nil;
         }
-        if (event.keyCode == 36 || event.keyCode == 76) {
-            if (self.recentFocus >= 0) {
-                KuriPopoverButton *button = self.rowButtons[self.rows[self.recentFocus][@"id"]];
-                if (button.enabled) [self copyForward:button];
+        if (activatesRow) {
+            KuriPopoverButton *button = [self recentRowAtIndex:[self activeRecentIndex]];
+            if (button) {
+                [self copyForward:button];
             } else {
                 [self showRecent:nil];
                 [self moveRecentFocus:1];

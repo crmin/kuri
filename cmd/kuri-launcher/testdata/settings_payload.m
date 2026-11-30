@@ -378,7 +378,12 @@ int main(int argc, char **argv) {
             window.contentView = controller.view;
             [controller setValue:[[[FixtureShownPopover alloc] init] autorelease] forKey:@"popover"];
             NSString *url = @"http://api.default.prod.kuri.localhost/v1/status";
-            NSArray *rows = @[@{@"id": @"one", @"name": @"API", @"label": @"api.default.prod", @"url": url}];
+            NSString *otherURL = @"http://web.default.prod.kuri.localhost";
+            NSArray *rows = @[
+                @{@"id": @"one", @"name": @"API", @"label": @"api.default.prod", @"url": url},
+                @{@"id": @"two", @"name": @"Web", @"label": @"web.default.prod", @"url": otherURL},
+                @{@"id": @"unavailable", @"label": @"old.default.prod"}
+            ];
             [controller applyView:@{@"known": @YES, @"mode": @"stopped", @"recent_available": @YES, @"rows": rows}];
             hoverMenuRow(controller, [controller valueForKey:@"recentButton"]);
             NSPanel *recentPanel = [controller valueForKey:@"recentPanel"];
@@ -386,8 +391,19 @@ int main(int argc, char **argv) {
             checkCopyFeedback(recentRow, @"api.default.prod", url);
             [fixtureClipboard clearContents];
             [controller handleKey:windowKeyEvent(recentPanel, @"\uf701", 125, 0)];
+            [recentRow mouseEntered:nil];
             [controller handleKey:windowKeyEvent(recentPanel, @"\r", 36, 0)];
             require([recentRow.title isEqual:@"Copied"] && [[fixtureClipboard stringForType:NSPasteboardTypeString] isEqual:url]);
+            NSDictionary *recentRows = [controller valueForKey:@"rowButtons"];
+            [recentRows[@"two"] mouseEntered:nil];
+            [fixtureClipboard clearContents];
+            [controller handleKey:windowKeyEvent(window, @"\r", 36, 0)];
+            require([[fixtureClipboard stringForType:NSPasteboardTypeString] isEqual:otherURL]);
+            [controller handleKey:windowKeyEvent(recentPanel, @"\uf700", 126, 0)];
+            [recentRows[@"unavailable"] mouseEntered:nil];
+            [fixtureClipboard clearContents];
+            [controller handleKey:windowKeyEvent(recentPanel, @"\r", 36, 0)];
+            require([[fixtureClipboard stringForType:NSPasteboardTypeString] isEqual:url]);
 
             hoverMenuRow(controller, [controller valueForKey:@"bookmarkButton"]);
             NSPanel *bookmarkPanel = [controller valueForKey:@"bookmarkPanel"];
@@ -399,8 +415,19 @@ int main(int argc, char **argv) {
             checkCopyFeedback(bookmarkRow, @"API (api.default.prod)", url);
             [fixtureClipboard clearContents];
             [controller handleKey:windowKeyEvent(bookmarkPanel, @"\uf701", 125, 0)];
+            [bookmarkRow mouseEntered:nil];
             [controller handleKey:windowKeyEvent(bookmarkPanel, @"\r", 36, 0)];
             require([bookmarkRow.title isEqual:@"Copied"] && [[fixtureClipboard stringForType:NSPasteboardTypeString] isEqual:url]);
+            NSButton *otherBookmark = [table viewAtColumn:0 row:1 makeIfNecessary:YES];
+            [otherBookmark mouseEntered:nil];
+            [fixtureClipboard clearContents];
+            [controller handleKey:windowKeyEvent(window, @"\r", 36, 0)];
+            require([[fixtureClipboard stringForType:NSPasteboardTypeString] isEqual:otherURL]);
+            [controller handleKey:windowKeyEvent(bookmarkPanel, @"\uf700", 126, 0)];
+            [[table viewAtColumn:0 row:2 makeIfNecessary:YES] mouseEntered:nil];
+            [fixtureClipboard clearContents];
+            [controller handleKey:windowKeyEvent(bookmarkPanel, @"\r", 36, 0)];
+            require([[fixtureClipboard stringForType:NSPasteboardTypeString] isEqual:url]);
             [controller closeBookmarks];
             [controller closeRecent];
             endFixtureClipboard(originalClipboard);
