@@ -256,6 +256,7 @@ static NSScrollView *bookmarkTableScroll(NSTableView *table) {
 @property(nonatomic) NSUInteger listRequest;
 
 @property(nonatomic, retain) NSTextField *name;
+@property(nonatomic, retain) NSTextField *uriPath;
 @property(nonatomic, retain) NSTextField *editorStatus;
 @property(nonatomic, retain) NSButton *confirm;
 @property(nonatomic, retain) NSButton *cancel;
@@ -293,9 +294,9 @@ static NSScrollView *bookmarkTableScroll(NSTableView *table) {
     self.table.rowHeight = bookmarkRowHeight;
     self.table.intercellSpacing = NSMakeSize(4, 0);
     [self.table setAccessibilityLabel:@"Bookmarks"];
-    NSArray *keys = @[@"name", @"context", @"namespace", @"service", @"port_name"];
-    NSArray *titles = @[@"Name", @"Context", @"Namespace", @"Service", @"Port Name"];
-    NSArray *widths = @[@130, @120, @100, @120, @100];
+    NSArray *keys = @[@"name", @"context", @"namespace", @"service", @"port_name", @"uri_path"];
+    NSArray *titles = @[@"Name", @"Context", @"Namespace", @"Service", @"Port Name", @"Path"];
+    NSArray *widths = @[@105, @100, @90, @105, @80, @90];
     for (NSUInteger index = 0; index < keys.count; index++) {
         NSTableColumn *column = [[[NSTableColumn alloc] initWithIdentifier:keys[index]] autorelease];
         column.title = titles[index];
@@ -379,6 +380,8 @@ static NSScrollView *bookmarkTableScroll(NSTableView *table) {
         field.lineBreakMode = NSLineBreakByTruncatingTail;
     }
     field.stringValue = bookmarkString(self.items[row][column.identifier]);
+    if ([column.identifier isEqualToString:@"uri_path"] && field.stringValue.length)
+        field.stringValue = [@"/" stringByAppendingString:field.stringValue];
     field.toolTip = field.stringValue;
     return field;
 }
@@ -454,7 +457,7 @@ static NSScrollView *bookmarkTableScroll(NSTableView *table) {
 
 - (void)openEditor:(NSButton *)sender {
     if (!self.add.enabled) return;
-    NSStackView *body = [self.settings createDialog:@"Add Bookmark Item" size:NSMakeSize(480, 285)];
+    NSStackView *body = [self.settings createDialog:@"Add Bookmark Item" size:NSMakeSize(480, 320)];
     self.name = [[[NSTextField alloc] initWithFrame:NSZeroRect] autorelease];
     self.name.identifier = @"bookmark-name";
     [self.name setAccessibilityLabel:@"Name"];
@@ -475,6 +478,10 @@ static NSScrollView *bookmarkTableScroll(NSTableView *table) {
         [selects addObject:select];
     }
     self.selects = selects;
+    self.uriPath = [[[NSTextField alloc] initWithFrame:NSZeroRect] autorelease];
+    self.uriPath.identifier = @"bookmark-uri-path";
+    [self.uriPath setAccessibilityLabel:@"URI Path"];
+    [self addEditorRow:@"URI Path" optional:YES control:self.uriPath to:body];
     self.editorStatus = bookmarkDetail(@"");
     self.editorStatus.hidden = YES;
     bookmarkAddFullWidth(body, self.editorStatus);
@@ -584,6 +591,7 @@ static NSScrollView *bookmarkTableScroll(NSTableView *table) {
         select.enabled = !self.saving && parentReady && [self.options[key] count] > 0;
     }
     self.name.enabled = !self.saving;
+    self.uriPath.enabled = !self.saving;
     self.cancel.enabled = !self.saving;
     self.confirm.enabled = !self.saving && !self.loadingOptions &&
         [self.selection[@"context"] length] && [self.selection[@"namespace"] length] && [self.selection[@"service"] length];
@@ -592,11 +600,13 @@ static NSScrollView *bookmarkTableScroll(NSTableView *table) {
 - (void)addItem {
     if (!self.confirm.enabled || self.saving) return;
     [self.choices close];
-    NSTextView *editor = (NSTextView *)self.name.currentEditor;
     NSMutableDictionary *request = [NSMutableDictionary dictionaryWithDictionary:self.kubeconfig ?: @{}];
     [request addEntriesFromDictionary:self.selection];
     request[@"operation"] = @"add";
-    request[@"name"] = editor ? editor.string : self.name.stringValue;
+    NSTextView *nameEditor = (NSTextView *)self.name.currentEditor;
+    NSTextView *pathEditor = (NSTextView *)self.uriPath.currentEditor;
+    request[@"name"] = nameEditor ? nameEditor.string : self.name.stringValue;
+    request[@"uri_path"] = pathEditor ? pathEditor.string : self.uriPath.stringValue;
     self.saving = YES;
     ++self.listRequest;
     [self refreshEditor];
@@ -626,6 +636,7 @@ static NSScrollView *bookmarkTableScroll(NSTableView *table) {
     [self.choices close];
     self.choices = nil;
     self.name = nil;
+    self.uriPath = nil;
     self.selects = nil;
     self.confirm = nil;
     self.cancel = nil;

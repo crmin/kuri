@@ -341,6 +341,49 @@ func TestAddBookmarkValidatesServicePort(t *testing.T) {
 	}
 }
 
+func TestBookmarkURIPathRoundTrip(t *testing.T) {
+	home := t.TempDir()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(corev1.Service{TypeMeta: metav1.TypeMeta{Kind: "Service", APIVersion: "v1"},
+			Spec: corev1.ServiceSpec{Ports: []corev1.ServicePort{{Name: "http", Port: 80}}}})
+	}))
+	defer server.Close()
+	path := bookmarkTestConfig(t, home, server.URL)
+	store := settings.NewStore(home)
+	catalog := handleBookmarks(t.Context(), store, bookmarkRequest{Operation: "contexts"})
+	run := func(operation, service, uri string) map[string]any {
+		t.Helper()
+		request, err := json.Marshal(map[string]any{
+			"operation": operation, "context": "prod", "namespace": "default", "service": service,
+			"kubeconfig_path": path, "kubeconfig_fingerprint": catalog.KubeconfigFingerprint, "uri_path": uri,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var output bytes.Buffer
+		if err := runBookmarks(t.Context(), home, bytes.NewReader(request), &output); err != nil {
+			t.Fatal(err)
+		}
+		var response map[string]any
+		if err := json.Unmarshal(output.Bytes(), &response); err != nil || response["error"] != nil {
+			t.Fatalf("response %s: %v", output.Bytes(), err)
+		}
+		return response
+	}
+	run("add", "api", " / /v1//health%20check/ /\u00a0")
+	run("add", "web", " / / ")
+	items := run("list", "", "")["items"].([]any)
+	if items[0].(map[string]any)["uri_path"] != "v1//health%20check" || items[1].(map[string]any)["uri_path"] != nil {
+		t.Fatalf("list: %v", items)
+	}
+	rows := run("menu", "", "")["rows"].([]any)
+	if rows[0].(map[string]any)["url"] != "http://api.default.live.kuri.localhost:18081/v1//health%20check" ||
+		rows[1].(map[string]any)["url"] != "http://web.default.live.kuri.localhost:18081" {
+		t.Fatalf("menu URLs: %v", rows)
+	}
+}
+
 func TestBookmarkMenuWithoutDaemon(t *testing.T) {
 	home := t.TempDir()
 	path := bookmarkTestConfig(t, home, "http://127.0.0.1:1")

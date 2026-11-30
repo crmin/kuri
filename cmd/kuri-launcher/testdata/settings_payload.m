@@ -299,9 +299,9 @@ int main(int argc, char **argv) {
                         NSStringFromRect(table.visibleRect).UTF8String, scroll.contentView.contentInsets.top, (long)table.numberOfRows);
                     return 1;
                 }
-                if (![[table.tableColumns valueForKey:@"title"] isEqualToArray:@[@"Name", @"Context", @"Namespace", @"Service", @"Port Name"]]) abort();
+                if (![[table.tableColumns valueForKey:@"title"] isEqualToArray:@[@"Name", @"Context", @"Namespace", @"Service", @"Port Name", @"Path"]]) abort();
                 NSMutableArray *rows = [NSMutableArray array];
-                for (int i = 0; i < 9; i++) [rows addObject:@{@"id": [NSString stringWithFormat:@"%d", i], @"name": @"API"}];
+                for (int i = 0; i < 9; i++) [rows addObject:@{@"id": [NSString stringWithFormat:@"%d", i], @"name": @"API", @"uri_path": i == 0 ? @"v1/health" : @""}];
                 replyToBookmarkRequest(bookmarkSequence, @"list", @{@"items": rows});
                 [bookmarks.view layoutSubtreeIfNeeded];
                 if (table.numberOfRows != 9 || NSHeight(scroll.contentView.bounds) - scroll.contentView.contentInsets.top != height ||
@@ -315,7 +315,10 @@ int main(int argc, char **argv) {
                     [settings.window setContentSize:NSMakeSize(490, 410)];
                     [settings.window.contentView layoutSubtreeIfNeeded];
                     NSTextField *name = [table viewAtColumn:0 row:0 makeIfNecessary:YES];
+                    NSTextField *path = [table viewAtColumn:5 row:0 makeIfNecessary:YES];
+                    NSTextField *emptyPath = [table viewAtColumn:5 row:1 makeIfNecessary:YES];
                     if (!table.usesAlternatingRowBackgroundColors || ![name.stringValue isEqual:@"API"] ||
+                        ![path.stringValue isEqual:@"/v1/health"] || emptyPath.stringValue.length ||
                         NSHeight(scroll.contentView.bounds) - scroll.contentView.contentInsets.top != height) abort();
                 }
                 NSRect header = table.headerView.superview.frame;
@@ -386,9 +389,13 @@ int main(int argc, char **argv) {
                 for (NSButton *select in selects) {
                     if (NSWidth(select.frame) != NSWidth(name.frame) || NSWidth(select.frame) < 200) abort();
                 }
+                NSTextField *uriPath = [bookmarks valueForKey:@"uriPath"];
+                if (uriPath.stringValue.length || NSWidth(uriPath.frame) != NSWidth(name.frame)) abort();
                 name.stringValue = @"Shared name";
+                uriPath.stringValue = @" /v1/health/ ";
                 [bookmarks addItem];
-                if (![bookmarkRequest[@"name"] isEqual:name.stringValue] || ![bookmarkRequest[@"context"] isEqual:@"preview"]) abort();
+                if (![bookmarkRequest[@"name"] isEqual:name.stringValue] || ![bookmarkRequest[@"context"] isEqual:@"preview"] ||
+                    ![bookmarkRequest[@"uri_path"] isEqual:uriPath.stringValue]) abort();
                 [settings closeDialog:nil];
                 if (![settings valueForKey:@"dialog"] || canceledBookmarkRequests != 2) abort();
                 replyToBookmarkRequest(bookmarkSequence, @"add", @{@"error": @"Choose a Port Name."});

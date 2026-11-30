@@ -19,6 +19,7 @@ type bookmarkRequest struct {
 	Operation             string   `json:"operation"`
 	ID                    string   `json:"id,omitempty"`
 	Name                  string   `json:"name,omitempty"`
+	URIPath               string   `json:"uri_path,omitempty"`
 	KubeconfigPath        string   `json:"kubeconfig_path,omitempty"`
 	KubeconfigFingerprint string   `json:"kubeconfig_fingerprint,omitempty"`
 	Before                []string `json:"before,omitempty"`
@@ -211,7 +212,7 @@ func addBookmark(ctx context.Context, store settings.Store, req bookmarkRequest)
 		}
 	}
 	items, changed, err := store.AddBookmark(ctx, settings.Bookmark{
-		Name: req.Name, KubeconfigPath: cfg.Kubernetes.ConfigPath, BookmarkTarget: req.BookmarkTarget,
+		Name: req.Name, URIPath: req.URIPath, KubeconfigPath: cfg.Kubernetes.ConfigPath, BookmarkTarget: req.BookmarkTarget,
 	}, func() error {
 		_, _, err := bookmarkKubeconfig(store, req)
 		return err
@@ -263,6 +264,9 @@ func bookmarkMenu(store settings.Store) bookmarkReply {
 				row.Unavailable = "This address requires an enabled domain format and a unique context alias."
 			} else {
 				row.URL = "http://" + authority
+				if item.URIPath != "" {
+					row.URL += "/" + item.URIPath
+				}
 			}
 		}
 		rows = append(rows, row)
