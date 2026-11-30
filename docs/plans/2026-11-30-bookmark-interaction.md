@@ -50,7 +50,7 @@
 - [x] 더블클릭 편집, 기존 항목 호환성, 오류 시 원본 보존 검증
 - [x] 순방향과 역방향 이동, 선택 직후 포커스, 선택 행 강조 검증
 - [x] 앱 전체 입력창의 Cmd+A/C/V/X와 기존 단축키 검증
-- [ ] 메뉴 행과 두 패널의 즉시 전환, 패널 사이 이동 검증
+- [x] 메뉴 행과 두 패널의 즉시 전환, 패널 사이 이동 검증
 - [ ] 두 서비스 메뉴의 0.5초 복사 피드백과 연속 복사 검증
 - [ ] 각 단위의 README 및 작업 기록 반영과 커밋
 - [ ] macOS에서 `CGO_ENABLED=1 go test ./... -count=1`, `CGO_ENABLED=1 go test -race ./... -count=1`, `go vet ./...`, `go build ./...`, `python3 -m unittest discover -s deploy/macos -p test_build_version.py` 실행

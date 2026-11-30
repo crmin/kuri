@@ -84,6 +84,21 @@ static NSEvent *keyEvent(NSString *characters, unsigned short key, NSEventModifi
     return windowKeyEvent(nil, characters, key, modifiers);
 }
 
+static void moveMenuPointer(KuriPopover *menu, NSView *view, NSPoint point) {
+    NSEvent *move = [NSEvent mouseEventWithType:NSEventTypeMouseMoved location:[view convertPoint:point toView:nil]
+        modifierFlags:0 timestamp:0 windowNumber:view.window.windowNumber context:nil eventNumber:0 clickCount:0 pressure:0];
+    [menu performSelector:@selector(mouseMoved:) withObject:move];
+}
+
+static void hoverMenuRow(KuriPopover *menu, NSView *row) {
+    moveMenuPointer(menu, row, NSMakePoint(NSMidX(row.bounds), NSMidY(row.bounds)));
+}
+
+static BOOL highlighted(NSButton *row) { return [[row valueForKey:@"showsHighlight"] boolValue]; }
+
+static NSPoint fixtureCursor;
+static NSPoint fixtureMouseLocation(id receiver, SEL command) { return fixtureCursor; }
+
 static NSPasteboard *fixtureClipboard;
 static NSPasteboard *fixtureGeneralPasteboard(id receiver, SEL selector) { return fixtureClipboard; }
 
@@ -242,10 +257,7 @@ int main(int argc, char **argv) {
             [controller applyView:@{@"known": @NO}];
             NSButton *bookmarks = [controller valueForKey:@"bookmarkButton"], *recent = [controller valueForKey:@"recentButton"];
             if (!bookmarks.enabled || recent.enabled || NSMaxY(bookmarks.frame) != NSMinY(recent.frame)) abort();
-            NSEvent *hover = [NSEvent enterExitEventWithType:NSEventTypeMouseEntered location:NSZeroPoint
-                modifierFlags:0 timestamp:0 windowNumber:window.windowNumber context:nil
-                eventNumber:0 trackingNumber:0 userData:NULL];
-            [bookmarks mouseEntered:hover];
+            hoverMenuRow(controller, bookmarks);
             NSPanel *panel = [controller valueForKey:@"bookmarkPanel"];
             if (!panel.isVisible || ![[bookmarks valueForKey:@"submenuOpen"] boolValue]) abort();
             NSString *url = @"http://web.api.namespace.live.kuri.localhost:8081";
@@ -338,6 +350,83 @@ int main(int argc, char **argv) {
             puts("ok");
             return 0;
         }
+        if (argc == 2 && !strcmp(argv[1], "menu-hover")) {
+            [NSApplication sharedApplication];
+            KuriPopover *controller = [[[KuriPopover alloc] init] autorelease];
+            NSWindow *window = [[[NSWindow alloc] initWithContentRect:NSMakeRect(90, 100, 346, 250)
+                styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO] autorelease];
+            window.contentView = controller.view;
+            [controller setValue:[[[FixtureShownPopover alloc] init] autorelease] forKey:@"popover"];
+            NSArray *rows = @[
+                @{@"id": @"one", @"name": @"API", @"label": @"api.default.prod", @"url": @"http://api.localhost"},
+                @{@"id": @"two", @"name": @"Web", @"label": @"web.default.prod", @"url": @"http://web.localhost"}
+            ];
+            [controller applyView:@{@"known": @YES, @"mode": @"stopped", @"recent_available": @YES, @"rows": rows}];
+            NSButton *bookmarksButton = [controller valueForKey:@"bookmarkButton"];
+            NSButton *recent = [controller valueForKey:@"recentButton"];
+            NSButton *settingsButton = [controller valueForKey:@"settingsButton"];
+            NSButton *quit = [controller valueForKey:@"quitButton"];
+            require((controller.view.trackingAreas.firstObject.options & NSTrackingMouseMoved) != 0);
+            hoverMenuRow(controller, bookmarksButton);
+            NSPanel *bookmarkPanel = [controller valueForKey:@"bookmarkPanel"];
+            require(bookmarkPanel.isVisible && highlighted(bookmarksButton) && !highlighted(recent));
+            require(bookmarkPanel.animationBehavior == NSWindowAnimationBehaviorNone);
+            uint64_t staleBookmarks = bookmarkSequence;
+
+            hoverMenuRow(controller, recent);
+            NSPanel *recentPanel = [controller valueForKey:@"recentPanel"];
+            require(recentPanel.isVisible && !bookmarkPanel.isVisible && highlighted(recent) && !highlighted(bookmarksButton));
+            require(recentPanel.animationBehavior == NSWindowAnimationBehaviorNone);
+            NSDictionary *recentRows = [controller valueForKey:@"rowButtons"];
+            [recentRows[@"one"] mouseEntered:nil];
+            [recentRows[@"two"] mouseEntered:nil];
+            require(!highlighted(recentRows[@"one"]) && highlighted(recentRows[@"two"]));
+            hoverMenuRow(controller, settingsButton);
+            require(!recentPanel.isVisible && highlighted(settingsButton) && !highlighted(recent));
+            hoverMenuRow(controller, quit);
+            require(highlighted(quit) && !highlighted(settingsButton));
+
+            hoverMenuRow(controller, bookmarksButton);
+            require(bookmarkPanel.isVisible && highlighted(bookmarksButton) && !highlighted(quit));
+            KuriBookmarkMenuView *bookmarks = [controller valueForKey:@"bookmarkMenu"];
+            replyToBookmarkRequest(staleBookmarks, nil, @{@"error": @"Old request"});
+            require([[[bookmarks valueForKey:@"status"] stringValue] isEqual:@"Loading bookmarks..."]);
+            replyToBookmarkRequest(bookmarkSequence, @"menu", @{@"rows": rows});
+            [bookmarks layoutSubtreeIfNeeded];
+            NSTableView *table = [bookmarks valueForKey:@"table"];
+            NSButton *first = [table viewAtColumn:0 row:0 makeIfNecessary:YES];
+            NSButton *second = [table viewAtColumn:0 row:1 makeIfNecessary:YES];
+            [first mouseEntered:nil];
+            [second mouseEntered:nil];
+            require(!highlighted(first) && highlighted(second));
+
+            Method cursorMethod = class_getClassMethod(NSEvent.class, @selector(mouseLocation));
+            IMP cursor = method_setImplementation(cursorMethod, (IMP)fixtureMouseLocation);
+            fixtureCursor = NSMakePoint(NSMidX(bookmarkPanel.frame), NSMidY(bookmarkPanel.frame));
+            moveMenuPointer(controller, controller.view, NSMakePoint(0, 5));
+            [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.20]];
+            require(bookmarkPanel.isVisible && highlighted(bookmarksButton));
+            hoverMenuRow(controller, bookmarksButton);
+            require(bookmarkPanel.isVisible && highlighted(bookmarksButton));
+
+            fixtureCursor = NSMakePoint(-10000, -10000);
+            moveMenuPointer(controller, controller.view, NSMakePoint(0, 5));
+            hoverMenuRow(controller, recent);
+            hoverMenuRow(controller, bookmarksButton);
+            [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.20]];
+            require(bookmarkPanel.isVisible && !recentPanel.isVisible && highlighted(bookmarksButton));
+            [controller focusBookmarks:nil];
+            NSSearchField *search = [bookmarks valueForKey:@"search"];
+            require(search.currentEditor);
+            moveMenuPointer(controller, controller.view, NSMakePoint(0, 5));
+            [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.20]];
+            require(bookmarkPanel.isVisible && search.currentEditor);
+            method_setImplementation(cursorMethod, cursor);
+            hoverMenuRow(controller, settingsButton);
+            require(!bookmarkPanel.isVisible && highlighted(settingsButton) && !highlighted(bookmarksButton));
+            puts("ok");
+            return 0;
+        }
         if (argc == 2 && !strcmp(argv[1], "editing-shortcuts")) {
             [NSApplication sharedApplication];
             [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
@@ -394,10 +483,7 @@ int main(int argc, char **argv) {
             [controller setValue:[[[FixtureShownPopover alloc] init] autorelease] forKey:@"popover"];
             [controller applyView:@{@"known": @NO}];
             NSButton *bookmarksButton = [controller valueForKey:@"bookmarkButton"];
-            NSEvent *hover = [NSEvent enterExitEventWithType:NSEventTypeMouseEntered location:NSZeroPoint
-                modifierFlags:0 timestamp:0 windowNumber:menuWindow.windowNumber context:nil
-                eventNumber:0 trackingNumber:0 userData:NULL];
-            [bookmarksButton mouseEntered:hover];
+            hoverMenuRow(controller, bookmarksButton);
             NSPanel *panel = [controller valueForKey:@"bookmarkPanel"];
             KuriBookmarkMenuView *menu = [controller valueForKey:@"bookmarkMenu"];
             require(panel.isVisible);
