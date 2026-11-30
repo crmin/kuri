@@ -52,6 +52,14 @@
 - [x] 앱 전체 입력창의 Cmd+A/C/V/X와 기존 단축키 검증
 - [x] 메뉴 행과 두 패널의 즉시 전환, 패널 사이 이동 검증
 - [x] 두 서비스 메뉴의 0.5초 복사 피드백과 연속 복사 검증
-- [ ] 각 단위의 README 및 작업 기록 반영과 커밋
-- [ ] macOS에서 `CGO_ENABLED=1 go test ./... -count=1`, `CGO_ENABLED=1 go test -race ./... -count=1`, `go vet ./...`, `go build ./...`, `python3 -m unittest discover -s deploy/macos -p test_build_version.py` 실행
-- [ ] `deploy/macos/build-app.sh`의 사용법에 맞춰 RC 앱을 빌드하고 번들 버전을 확인합니다. 격리한 테스트 설정과 kubeconfig로 추가, 수정, 재실행 후 복사까지 확인합니다. 실제 포인터와 키 입력을 확인할 수 없으면 자동으로 확인한 범위와 남은 항목을 구분해 기록합니다.
+- [x] 각 단위의 README 및 작업 기록 반영과 커밋
+- [x] macOS에서 `CGO_ENABLED=1 go test ./... -count=1`, `CGO_ENABLED=1 go test -race ./... -count=1`, `go vet ./...`, `go build ./...`, `python3 -m unittest discover -s deploy/macos -p test_build_version.py` 실행
+- [x] `deploy/macos/build-app.sh`의 사용법에 맞춰 RC 앱을 빌드하고 번들 버전을 확인합니다. 격리한 테스트 설정과 kubeconfig로 추가, 수정, 재실행 후 복사까지 확인합니다. 실제 포인터와 키 입력을 확인할 수 없으면 자동으로 확인한 범위와 남은 항목을 구분해 기록합니다.
+
+
+## 실행 확인
+
+- 전체 Go 테스트와 race 검사, `go vet ./...`, `go build ./...`, macOS 버전 스크립트 테스트 3개를 통과했습니다.
+- `dist/v1.3.1-rc/kuri.app`의 `KuriVersion`은 `v1.3.1-rc202611300244`, `CFBundleShortVersionString`은 `1.3.1`입니다. CLI와 런처에 `arm64`와 `x86_64` 실행 파일이 모두 포함됐습니다.
+- 격리한 홈과 모의 Kubernetes API에서 번들 CLI를 여러 번 실행했습니다. 목록 조회, 북마크 추가, 경로 정규화, Kubernetes 조회 없이 이름과 경로 수정, 포트 변경, 재조회와 메뉴 URL을 확인했습니다.
+- AppKit에서 실제 대상 창 번호가 있는 합성 이벤트로 탭, 선택 후 포커스, 키보드 편집과 메뉴 전환을 검증했습니다. 복사 및 잘라내기 검증에는 테스트 전용 클립보드를 사용했습니다. 화면이 잠겨 있어 물리 키보드와 포인터, macOS 파일 열기/저장 창의 실제 입력은 검증 범위에서 빠졌습니다.

@@ -602,6 +602,17 @@ int main(int argc, char **argv) {
                 require(table.selectedRow == 1);
                 NSTableRowView *row = [table rowViewAtRow:1 makeIfNecessary:YES];
                 require(row.isSelected && row.interiorBackgroundStyle == NSBackgroundStyleEmphasized);
+                [table mouseExited:nil];
+                require(table.selectedRow == -1);
+
+                NSTextView *editor = (NSTextView *)search.currentEditor;
+                require(editor);
+                [editor insertText:@"no matches" replacementRange:NSMakeRange(0, editor.string.length)];
+                require(table.numberOfRows == 0 && table.selectedRow == -1);
+                [NSApp sendEvent:windowKeyEvent(search.window, @"\r", 36, 0)];
+                require(popover.isShown && [bookmarkRequest[@"operation"] isEqual:@"contexts"]);
+                [editor insertText:@"" replacementRange:NSMakeRange(0, editor.string.length)];
+                require(table.numberOfRows == 2);
                 FixtureBookmarkClick *click = [[[FixtureBookmarkClick alloc] initWithFrame:NSZeroRect] autorelease];
                 click.row = 1;
                 [NSApp sendAction:table.action to:table.target from:click];
