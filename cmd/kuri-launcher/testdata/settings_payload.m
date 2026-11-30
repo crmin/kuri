@@ -7,6 +7,8 @@
 
 #include <string.h>
 
+#define require(condition) do { if (!(condition)) { fprintf(stderr, "Line %d: %s\n", __LINE__, #condition); abort(); } } while (0)
+
 @interface KuriSettings (PayloadFixture)
 - (void)toggle:(NSButton *)sender;
 - (void)addLoginItemToSection:(NSStackView *)section;
@@ -71,10 +73,14 @@ static uint64_t bookmarkSequence;
 static uint64_t canceledBookmarkSequence;
 static NSUInteger canceledBookmarkRequests;
 
-static NSEvent *keyEvent(NSString *characters, unsigned short key, NSEventModifierFlags modifiers) {
+static NSEvent *windowKeyEvent(NSWindow *window, NSString *characters, unsigned short key, NSEventModifierFlags modifiers) {
     return [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:modifiers
-        timestamp:0 windowNumber:0 context:nil characters:characters charactersIgnoringModifiers:characters
+        timestamp:0 windowNumber:window.windowNumber context:nil characters:characters charactersIgnoringModifiers:characters
         isARepeat:NO keyCode:key];
+}
+
+static NSEvent *keyEvent(NSString *characters, unsigned short key, NSEventModifierFlags modifiers) {
+    return windowKeyEvent(nil, characters, key, modifiers);
 }
 
 static void captureLoginItemsOpen(id receiver, SEL selector) {
@@ -110,6 +116,13 @@ static void replyToBookmarkRequest(uint64_t sequence, NSString *operation, NSDic
 - (void)choose:(NSString *)choice forField:(NSInteger)field;
 - (void)removeItem:(id)sender;
 @end
+
+// AppKit gives the dialog a field editor even without a foreground test session.
+static NSWindow *fixtureKeyWindow;
+static BOOL (*originalIsKeyWindow)(NSWindow *, SEL);
+static BOOL fixtureIsKeyWindow(NSWindow *window, SEL command) {
+    return window == fixtureKeyWindow || originalIsKeyWindow(window, command);
+}
 
 @interface FixtureBookmarkClick : NSTableView
 @property(nonatomic) NSInteger row;
@@ -285,6 +298,85 @@ int main(int argc, char **argv) {
             NSTextField *status = [menu valueForKey:@"status"];
             if (status.hidden || ![status.stringValue isEqual:@"Could not read bookmarks."]) abort();
             [controller closeBookmarks];
+            puts("ok");
+            return 0;
+        }
+        if (argc == 2 && (!strcmp(argv[1], "bookmark-navigation") || !strcmp(argv[1], "bookmark-choice-hover"))) {
+            [NSApplication sharedApplication];
+            [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+            [NSApp finishLaunching];
+            [NSApp activate];
+            settings = [[[KuriSettings alloc] init] autorelease];
+            [settings.window makeKeyAndOrderFront:nil];
+            [settings selectTab:@"Bookmark"];
+            KuriBookmarkSettings *bookmarks = [settings valueForKey:@"bookmarks"];
+            replyToBookmarkRequest(bookmarkSequence, @"list", @{@"items": @[]});
+            [bookmarks openEditor:nil];
+            NSWindow *dialog = [settings valueForKey:@"dialog"];
+            NSRunLoop *loop = NSRunLoop.currentRunLoop;
+            [loop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.03]];
+            NSTextField *name = [bookmarks valueForKey:@"name"];
+            NSTextField *path = [bookmarks valueForKey:@"uriPath"];
+            KuriBookmarkChoices *picker = [bookmarks valueForKey:@"choices"];
+            NSPopover *popover = [picker valueForKey:@"popover"];
+            NSSearchField *search = [picker valueForKey:@"search"];
+            Method keyState = class_getInstanceMethod(NSWindow.class, @selector(isKeyWindow));
+            originalIsKeyWindow = (void *)method_setImplementation(keyState, (IMP)fixtureIsKeyWindow);
+            fixtureKeyWindow = dialog;
+            require(dialog.firstResponder == name.currentEditor);
+            [NSApp sendEvent:windowKeyEvent(dialog, @"\t", 48, 0)];
+            require(!popover.isShown && dialog.firstResponder == name.currentEditor);
+            replyToBookmarkRequest(bookmarkSequence, @"contexts", @{@"options": @[@"prod", @"test"],
+                @"kubeconfig_path": @"/tmp/config", @"kubeconfig_fingerprint": @"file"});
+            require(popover.isShown && [[picker valueForKey:@"field"] integerValue] == 0);
+            NSTableView *table = [picker valueForKey:@"table"];
+            if (!strcmp(argv[1], "bookmark-choice-hover")) {
+                NSPoint rowPoint = [table convertPoint:NSMakePoint(NSMidX([table rectOfRow:1]), NSMidY([table rectOfRow:1])) toView:nil];
+                NSEvent *move = [NSEvent mouseEventWithType:NSEventTypeMouseMoved location:rowPoint modifierFlags:0
+                    timestamp:0 windowNumber:table.window.windowNumber context:nil eventNumber:0 clickCount:0 pressure:0];
+                [table mouseMoved:move];
+                require(table.selectedRow == 1);
+                NSTableRowView *row = [table rowViewAtRow:1 makeIfNecessary:YES];
+                require(row.isSelected && row.interiorBackgroundStyle == NSBackgroundStyleEmphasized);
+                FixtureBookmarkClick *click = [[[FixtureBookmarkClick alloc] initWithFrame:NSZeroRect] autorelease];
+                click.row = 1;
+                [NSApp sendAction:table.action to:table.target from:click];
+                require([bookmarkRequest[@"context"] isEqual:@"test"]);
+                replyToBookmarkRequest(bookmarkSequence, @"namespaces", @{@"options": @[@"demo"]});
+                require(popover.isShown && [[picker valueForKey:@"field"] integerValue] == 1);
+            } else {
+                [NSApp sendEvent:windowKeyEvent(search.window, @"\r", 36, 0)];
+                require(!popover.isShown && [bookmarkRequest[@"context"] isEqual:@"prod"]);
+                replyToBookmarkRequest(bookmarkSequence, @"namespaces", @{@"options": @[@"default"]});
+                require(popover.isShown && [[picker valueForKey:@"field"] integerValue] == 1);
+                [NSApp sendEvent:windowKeyEvent(search.window, @"\x19", 48, NSEventModifierFlagShift)];
+                require(popover.isShown && [[picker valueForKey:@"field"] integerValue] == 0);
+                [NSApp sendEvent:windowKeyEvent(search.window, @"\t", 48, 0)];
+                require(popover.isShown && [[picker valueForKey:@"field"] integerValue] == 1);
+                [NSApp sendEvent:windowKeyEvent(search.window, @"\r", 36, 0)];
+                uint64_t services = bookmarkSequence;
+                require(!popover.isShown && [bookmarkRequest[@"namespace"] isEqual:@"default"]);
+                [NSApp sendEvent:windowKeyEvent(dialog, @"\x19", 48, NSEventModifierFlagShift)];
+                require(popover.isShown && [[picker valueForKey:@"field"] integerValue] == 0);
+                replyToBookmarkRequest(services, @"services", @{@"options": @[@"api"]});
+                require(popover.isShown && [[picker valueForKey:@"field"] integerValue] == 0);
+                [NSApp sendEvent:windowKeyEvent(search.window, @"\t", 48, 0)];
+                [NSApp sendEvent:windowKeyEvent(search.window, @"\t", 48, 0)];
+                require(popover.isShown && [[picker valueForKey:@"field"] integerValue] == 2);
+                [NSApp sendEvent:windowKeyEvent(search.window, @"\r", 36, 0)];
+                replyToBookmarkRequest(bookmarkSequence, @"ports", @{@"options": @[@"web"]});
+                require(popover.isShown && [[picker valueForKey:@"field"] integerValue] == 3);
+                [NSApp sendEvent:windowKeyEvent(search.window, @"\r", 36, 0)];
+                require(!popover.isShown && path.currentEditor && dialog.firstResponder == path.currentEditor);
+                [NSApp sendEvent:windowKeyEvent(dialog, @"\t", 48, 0)];
+                require(dialog.firstResponder == [bookmarks valueForKey:@"cancel"]);
+                [NSApp sendEvent:windowKeyEvent(dialog, @"\t", 48, 0)];
+                require(dialog.firstResponder == [bookmarks valueForKey:@"confirm"]);
+            }
+            fixtureKeyWindow = nil;
+            method_setImplementation(keyState, (IMP)originalIsKeyWindow);
+            [settings closeDialog:nil];
+            [settings.window orderOut:nil];
             puts("ok");
             return 0;
         }
