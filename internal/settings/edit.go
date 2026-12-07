@@ -24,6 +24,9 @@ type Edit struct {
 	Minutes        *string           `json:"minutes,omitempty"`
 	MinPort        *string           `json:"min_port,omitempty"`
 	MaxPort        *string           `json:"max_port,omitempty"`
+	LogDirectory   *string           `json:"log_directory,omitempty"`
+	LogMaxSizeMiB  *string           `json:"log_max_size_mib,omitempty"`
+	LogMaxAgeHours *string           `json:"log_max_age_hours,omitempty"`
 	Reset          bool              `json:"reset,omitempty"`
 }
 
@@ -44,6 +47,9 @@ type StyleEdit struct {
 }
 
 func (e Edit) Apply(c *Config) error {
+	if err := e.applyLogs(&c.Logs); err != nil {
+		return LogEditError{err}
+	}
 	if e.Transfer != nil {
 		e.Transfer.Apply(c)
 	}

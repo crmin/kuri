@@ -40,16 +40,13 @@ func (app *App) serve(ctx context.Context, mode string, listeners []net.Listener
 	defer lock.Close()
 
 	console := accesslog.NewConsole(mirror)
-	logger, err := accesslog.Open(filepath.Join(dir, "access.log"), console)
-	if err != nil {
-		return fmt.Errorf("open access log: %w", err)
-	}
-	runtime, control, err := app.prepareRuntime(ctx, listeners, logger)
+	runtime, control, err := app.prepareRuntime(ctx, listeners, console)
 	if err != nil {
 		return err
 	}
 	defer runtime.close()
 	defer control.Close()
+	logger := runtime.logger
 
 	run, stop := context.WithCancel(ctx)
 	defer stop()
@@ -138,7 +135,7 @@ func (app *App) serve(ctx context.Context, mode string, listeners []net.Listener
 // Publish the control socket while holding the settings snapshot lock. A
 // concurrent save either sees this socket after writing or wins the race and
 // makes us rebuild from the newer settings before accepting requests.
-func (app *App) prepareRuntime(ctx context.Context, listeners []net.Listener, logger *accesslog.Writer) (*proxyRuntime, *net.UnixListener, error) {
+func (app *App) prepareRuntime(ctx context.Context, listeners []net.Listener, console *accesslog.Console) (*proxyRuntime, *net.UnixListener, error) {
 	store := settings.NewStore(app.home)
 	for {
 		saved, err := store.Read()
@@ -152,6 +149,10 @@ func (app *App) prepareRuntime(ctx context.Context, listeners []net.Listener, lo
 		if app.recovery != nil && app.recovery.Server.Port == cfg.Server.Port {
 			cfg = *app.recovery
 			cfg.General = saved.General
+		}
+		logger, err := accesslog.Open(store.LogOptions(cfg), console)
+		if err != nil {
+			return nil, nil, err
 		}
 		runtime, err := newProxyRuntime(app.home, app.detached, cfg, logger, func(err error) { fmt.Fprintln(app.stderr, err) })
 		if err != nil {

@@ -1,6 +1,7 @@
 package settings
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"os"
@@ -9,6 +10,55 @@ import (
 	"testing"
 	"time"
 )
+
+func TestLogSettingsDefaultsAndSchema(t *testing.T) {
+	store := NewStore(t.TempDir())
+	base, err := store.Ensure(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := os.ReadFile(store.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(body, []byte("logs:")) || base.RequiredSchemaVersion() != 0 {
+		t.Fatalf("defaults require the new schema: %s", body)
+	}
+	if err := os.WriteFile(store.Path(), append(body, []byte("logs:\n  max_age_hours: 24\n")...), 0600); err != nil {
+		t.Fatal(err)
+	}
+	custom, err := store.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if custom.RequiredSchemaVersion() != 4 || custom.ProxyFingerprint() == base.ProxyFingerprint() {
+		t.Fatal("custom retention is missing from schema checks or the proxy fingerprint")
+	}
+}
+
+func TestLogSettingsValidation(t *testing.T) {
+	store := NewStore(t.TempDir())
+	if _, err := store.Ensure(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	body, err := os.ReadFile(store.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{
+		"max_size_mib: 0", "max_size_mib: 513", "max_size_mib: 1.5", "max_size_mib: '50'",
+		"max_age_hours: -1", "max_age_hours: 8761", "directory: ./tmp", "directory: ''", "unknown: 1",
+	} {
+		t.Run(field, func(t *testing.T) {
+			if err := os.WriteFile(store.Path(), append(body, []byte("logs:\n  "+field+"\n")...), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := store.Read(); err == nil {
+				t.Fatalf("accepted %s", field)
+			}
+		})
+	}
+}
 
 func TestAutoHealingDefaultsAndValidation(t *testing.T) {
 	var cfg Config

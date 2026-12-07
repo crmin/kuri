@@ -9,19 +9,22 @@ import (
 )
 
 type settingsView struct {
-	Config                settings.Config `json:"config"`
-	Contexts              []string        `json:"contexts"`
-	KubeconfigFingerprint string          `json:"kubeconfig_fingerprint,omitempty"`
-	FileError             string          `json:"file_error,omitempty"`
-	KubeconfigError       string          `json:"kubeconfig_error,omitempty"`
-	ProxyUpdateNeeded     bool            `json:"proxy_update_needed,omitempty"`
-	RegistrationError     string          `json:"registration_error,omitempty"`
-	RuntimeWarning        string          `json:"runtime_warning,omitempty"`
-	ApplyPending          bool            `json:"apply_pending,omitempty"`
-	Error                 string          `json:"error,omitempty"`
-	PortError             string          `json:"port_error,omitempty"`
-	Saved                 bool            `json:"saved"`
-	Applied               bool            `json:"applied"`
+	Config                settings.Config      `json:"config"`
+	LogSettings           settings.LogSettings `json:"log_settings"`
+	ActiveLogDirectory    string               `json:"active_log_directory"`
+	Contexts              []string             `json:"contexts"`
+	KubeconfigFingerprint string               `json:"kubeconfig_fingerprint,omitempty"`
+	FileError             string               `json:"file_error,omitempty"`
+	KubeconfigError       string               `json:"kubeconfig_error,omitempty"`
+	ProxyUpdateNeeded     bool                 `json:"proxy_update_needed,omitempty"`
+	RegistrationError     string               `json:"registration_error,omitempty"`
+	RuntimeWarning        string               `json:"runtime_warning,omitempty"`
+	ApplyPending          bool                 `json:"apply_pending,omitempty"`
+	Error                 string               `json:"error,omitempty"`
+	PortError             string               `json:"port_error,omitempty"`
+	LogError              string               `json:"log_error,omitempty"`
+	Saved                 bool                 `json:"saved"`
+	Applied               bool                 `json:"applied"`
 }
 
 func loadSettingsView(ctx context.Context, home string, app settingsServer) settingsView {
@@ -31,6 +34,18 @@ func loadSettingsView(ctx context.Context, home string, app settingsServer) sett
 	if err != nil {
 		view.Config = settings.Defaults(home)
 		view.FileError = err.Error()
+	}
+	view.LogSettings = store.EffectiveLogs(view.Config)
+	state, stateErr := app.State(ctx)
+	if stateErr == nil {
+		switch {
+		case state.PID == 0:
+			view.ActiveLogDirectory = view.LogSettings.Directory
+		case state.AppliedSettings != nil:
+			view.ActiveLogDirectory = store.EffectiveLogs(*state.AppliedSettings).Directory
+		default:
+			view.ActiveLogDirectory = store.Directory()
+		}
 	}
 	registration, err := launchd.Registered(ctx, home)
 	if err != nil {
@@ -55,7 +70,7 @@ func loadSettingsView(ctx context.Context, home string, app settingsServer) sett
 		if expectedKubeconfig == "" && len(view.Config.Kubernetes.Aliases()) > 0 {
 			expectedKubeconfig = view.KubeconfigFingerprint
 		}
-		if state, err := app.State(ctx); err == nil && state.PID != 0 && (state.ProxyFingerprint != view.Config.ProxyFingerprint() ||
+		if stateErr == nil && state.PID != 0 && (state.ProxyFingerprint != view.Config.ProxyFingerprint() ||
 			(expectedKubeconfig != "" && expectedKubeconfig != state.KubeconfigFingerprint)) {
 			view.ApplyPending = true
 			view.RuntimeWarning = "The reverse proxy has settings waiting to be applied."

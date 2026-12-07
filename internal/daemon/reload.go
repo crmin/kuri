@@ -170,6 +170,14 @@ func (r *proxyRuntime) apply(ctx context.Context, fingerprint string, retainPort
 			return err
 		}
 	}
+	logChanged := cfg.Logs != original.Logs
+	var preparedLog accesslog.PreparedLog
+	if logChanged {
+		preparedLog, err = r.logger.Prepare(store.LogOptions(cfg))
+		if err != nil {
+			return err
+		}
+	}
 
 	return store.WithSnapshot(ctx, func(latest settings.Config) error {
 		if latest.Fingerprint() != fingerprint {
@@ -188,6 +196,9 @@ func (r *proxyRuntime) apply(ctx context.Context, fingerprint string, retainPort
 				return err
 			}
 			listeners = nil
+		}
+		if logChanged {
+			r.logger.Apply(preparedLog)
 		}
 		if next != nil {
 			r.current, next = next, nil

@@ -62,10 +62,10 @@ Choose **Settings...** or press `Command+,` while the menu is open.
 
 | Tab | What you can change |
 | --- | --- |
-| **General** | Choose a kubeconfig and enable the contexts kuri can route to. Use the ellipsis button next to a context to set an alias. Aliases are saved per kubeconfig path. Toggle **Start the reverse proxy when kuri opens** to control automatic startup. |
+| **General** | Choose a kubeconfig, enable contexts, and set an alias with the ellipsis button next to a context. Aliases are saved per kubeconfig path. Toggle **Start the reverse proxy when kuri opens** to control automatic startup. Use **Logs** to set the access log directory, maximum size, and maximum retention, or to open the file or its directory. |
 | **Bookmark** | Add, edit, reorder, or remove saved Service URLs. |
 | **Network** | Set **Service Domain**, **Port**, and **Domain Styles**. Enable **Keep-Alive** and choose its duration and timer start. Enable **Auto Healing** and set the connection check interval. Set the minimum and maximum ports used for forwarding. |
-| **About** | View the app version, import or export selected settings as YAML, open the logs, or reset settings. Context aliases can be included in the export. Import applies them to matching context names in the current kubeconfig. |
+| **About** | View the app version, import or export selected settings as YAML, or reset settings. Context aliases can be included in the export. Import applies them to matching context names in the current kubeconfig. |
 
 To open kuri at login, choose **Open System Settings** next to **Open at Login** in **General**, then add kuri to the macOS **Open at Login** list. With automatic proxy startup enabled, the proxy starts when macOS opens the app. You can also start it explicitly from the menu or CLI.
 
@@ -119,7 +119,9 @@ By default, a port forward stays open for 60 minutes after the latest request. Y
 
 Auto Healing is on by default. kuri sends `HEAD /` through open forwards every 10 seconds and tries to restore failed reusable forwards until they expire. You can change the interval or disable automatic checks and recovery in **Settings > Network**.
 
-The access log at `~/.kuri/access.log` records request outcomes and proxy start and stop events in JSON Lines format. kuri checks the 72-hour and 100 MiB limits before each append. When entries expire, kuri also removes entries due to expire within the next hour. When an append would exceed 100 MiB, kuri removes the earliest entries to make about 10 MiB of room.
+The access log records request outcomes and proxy start and stop events in JSON Lines format. The defaults are `~/.kuri/access.log`, 100 MiB, and 72 hours. In **Settings > General > Logs**, choose an existing directory and enter a maximum size of 1 to 512 MiB and a maximum retention of 1 to 8760 hours. **Save Log Settings** applies the change to a running proxy. After a directory change, earlier logs stay in the previous directory. If the new directory already contains an `access.log` from another program, choose another directory.
+
+kuri checks both limits before each append. When entries expire, kuri removes existing entries due to expire within the next hour or one-sixteenth of the retention period, whichever is shorter. When an append would exceed the size limit, kuri removes the earliest entries to free about 10 percent of that limit.
 
 ## Build from source
 

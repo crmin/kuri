@@ -123,6 +123,7 @@ func run(args []string) int {
 			defer stopObserving()
 			view := loadSettingsView(observe, home, app)
 			view.Saved, view.Applied, view.PortError = result.saved, result.applied, result.portError
+			view.LogError = result.logError
 			if result.err != nil {
 				view.Error = result.err.Error()
 			}

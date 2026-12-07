@@ -20,6 +20,7 @@ type Config struct {
 	Kubernetes  Kubernetes  `yaml:"kubernetes" json:"kubernetes"`
 	Server      Server      `yaml:"server" json:"server"`
 	PortForward PortForward `yaml:"port_forward" json:"port_forward"`
+	Logs        LogSettings `yaml:"logs,omitempty" json:"logs,omitzero"`
 	// A combined alias and port save can restart the proxy in another process.
 	// Keep its approved kubeconfig identity until the listener is confirmed.
 	PendingKubeconfigs map[string]string `yaml:"pending_kubeconfig_fingerprints,omitempty" json:"pending_kubeconfig_fingerprints,omitempty"`
@@ -100,7 +101,7 @@ type DomainStyles struct {
 const (
 	LastRequest           = "last_request"
 	ForwardOpened         = "forward_opened"
-	SettingsSchemaVersion = 3
+	SettingsSchemaVersion = 4
 	defaultCheckSeconds   = 10
 )
 
@@ -129,6 +130,13 @@ var domainLabel = regexp.MustCompile("^[A-Za-z0-9_~!$&'()*+,;=-]+$")
 var contextAliasLabel = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 
 func (c *Config) Validate() error {
+	if c.Logs.Directory != "" && (!filepath.IsAbs(c.Logs.Directory) || strings.ContainsRune(c.Logs.Directory, 0)) {
+		return errors.New("Choose an absolute log directory path.")
+	}
+	if c.Logs.MaxSizeMiB < 0 || c.Logs.MaxSizeMiB > maxLogSizeMiB || c.Logs.MaxAgeHours < 0 || c.Logs.MaxAgeHours > maxLogAgeHours {
+		return errors.New("The log limits are outside the supported range.")
+	}
+	c.Logs.normalize()
 	domain := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(c.Server.Domain), "."))
 	if len(domain) > 253 {
 		return errors.New("Enter a valid service domain.")
@@ -238,6 +246,9 @@ func (f PortForward) CheckInterval() time.Duration {
 }
 
 func (c Config) RequiredSchemaVersion() int {
+	if c.Logs != (LogSettings{}) {
+		return 4
+	}
 	if len(c.PendingKubeconfigs) > 0 {
 		return 3
 	}

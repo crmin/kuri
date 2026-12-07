@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/crmin/kuri/internal/accesslog"
 	"github.com/crmin/kuri/internal/launchd"
 	"github.com/crmin/kuri/internal/settings"
 )
@@ -28,11 +27,7 @@ func TestAutomaticPublicationHonorsLastStop(t *testing.T) {
 	if err := store.SetProxyPaused(t.Context(), true); err != nil {
 		t.Fatal(err)
 	}
-	logger, err := accesslog.Open(filepath.Join(store.Directory(), "access.log"), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := app.prepareRuntime(t.Context(), nil, logger); !errors.Is(err, ErrAutoStartDisabled) {
+	if _, _, err := app.prepareRuntime(t.Context(), nil, nil); !errors.Is(err, ErrAutoStartDisabled) {
 		t.Fatalf("automatic publication: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(store.Directory(), "ctl")); !errors.Is(err, os.ErrNotExist) {

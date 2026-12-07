@@ -13,9 +13,83 @@ import (
 	"time"
 )
 
+func openTestLog(path string, console *Console) (*Writer, error) {
+	directory := filepath.Dir(path)
+	return Open(Options{
+		Directory: directory, DefaultDirectory: directory,
+		MaxBytes: DefaultSizeMiB * 1024 * 1024, MaxAge: DefaultAgeHours * time.Hour,
+	}, console)
+}
+
+func TestCustomLogFileCollisionPreservesContents(t *testing.T) {
+	directory := t.TempDir()
+	path := filepath.Join(directory, Filename)
+	options := Options{
+		Directory: directory, DefaultDirectory: t.TempDir(),
+		MaxBytes: 1024 * 1024, MaxAge: 24 * time.Hour,
+	}
+	want := []byte("a log from another program\n")
+	if err := os.WriteFile(path, want, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(options, nil); err == nil {
+		t.Fatal("accepted a foreign access.log")
+	}
+	if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, want) {
+		t.Fatalf("foreign file changed: %q, %v", got, err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(t.TempDir(), "target")
+	if err := os.WriteFile(target, want, 0600); err != nil {
+		t.Fatal(err)
+	}
+	writer, err := Open(options, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, path); err != nil {
+		t.Fatal(err)
+	}
+	event := Event{Event: "startup", PID: 123, Mode: "foreground"}
+	if err := writer.Write(event); err == nil {
+		t.Fatal("accepted a link substituted after preparation")
+	}
+	if _, err := Open(options, nil); err == nil {
+		t.Fatal("accepted a linked access.log")
+	}
+	if got, err := os.ReadFile(target); err != nil || !bytes.Equal(got, want) {
+		t.Fatalf("link target changed: %q, %v", got, err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	writer, err = Open(options, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Write(event); err != nil {
+		t.Fatal(err)
+	}
+	writer, err = Open(options, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Write(Event{Event: "stop", PID: 123, Mode: "foreground"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := events(t, path); len(got) != 2 || got[0].Event != "startup" || got[1].Event != "stop" {
+		t.Fatalf("could not resume a valid kuri log: %+v", got)
+	}
+}
+
 func TestLogRetentionBeforeAppend(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "access.log")
-	log, err := Open(path, nil)
+	log, err := openTestLog(path, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +119,7 @@ func TestLogRetentionBeforeAppend(t *testing.T) {
 
 	// Simulate a restart over an existing file, then make it exceed capacity
 	// by exactly one byte after adding a new entry.
-	log, err = Open(path, nil)
+	log, err = openTestLog(path, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,7 +142,7 @@ func TestConcurrentLogWritesMirrorInFileOrder(t *testing.T) {
 	var console bytes.Buffer
 	relay := NewConsole(&console)
 	relay.Start()
-	log, err := Open(path, relay)
+	log, err := openTestLog(path, relay)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,7 +190,7 @@ func testLogCompaction(t *testing.T, capBytes int64, count int) {
 	if err := os.WriteFile(path, seed, 0600); err != nil {
 		t.Fatal(err)
 	}
-	writer, err := Open(path, nil)
+	writer, err := openTestLog(path, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,7 +227,7 @@ func testLogCompaction(t *testing.T, capBytes int64, count int) {
 
 func TestLogAgeCompactionPrunesUpcomingExpirations(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "access.log")
-	writer, err := Open(path, nil)
+	writer, err := openTestLog(path, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -179,7 +253,7 @@ func TestLogAgeCompactionPrunesUpcomingExpirations(t *testing.T) {
 
 func TestLogRetainsOversizedButAllowedEntry(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "access.log")
-	writer, err := Open(path, nil)
+	writer, err := openTestLog(path, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -208,7 +282,7 @@ func TestLogRepairDoesNotPruneUnexpiredEntries(t *testing.T) {
 	if err := os.WriteFile(path, original, 0600); err != nil {
 		t.Fatal(err)
 	}
-	writer, err := Open(path, nil)
+	writer, err := openTestLog(path, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -236,7 +310,7 @@ func TestAppendRepairsTruncatedPreviousLine(t *testing.T) {
 	if err := os.WriteFile(path, []byte(`{"event":`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	log, err := Open(path, nil)
+	log, err := openTestLog(path, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -285,7 +359,7 @@ func TestBlockedConsoleLeavesFileLoggingAvailable(t *testing.T) {
 	console := NewConsole(sink)
 	console.Start()
 	path := filepath.Join(t.TempDir(), "access.log")
-	log, err := Open(path, console)
+	log, err := openTestLog(path, console)
 	if err != nil {
 		t.Fatal(err)
 	}

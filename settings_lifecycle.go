@@ -8,6 +8,7 @@ import (
 	"maps"
 	"time"
 
+	"github.com/crmin/kuri/internal/accesslog"
 	"github.com/crmin/kuri/internal/daemon"
 	"github.com/crmin/kuri/internal/forward"
 	"github.com/crmin/kuri/internal/launchd"
@@ -36,6 +37,7 @@ type settingsServer interface {
 type settingsResult struct {
 	saved, applied bool
 	portError      string
+	logError       string
 	err            error
 }
 
@@ -73,8 +75,13 @@ func updateSettings(ctx context.Context, app settingsServer, home string, edit s
 		return settingsResult{err: errKubeconfigChanged}
 	}
 	if err := edit.Apply(&desired); err != nil {
+		var logErr settings.LogEditError
+		if errors.As(err, &logErr) {
+			return settingsResult{logError: err.Error(), err: err}
+		}
 		return settingsResult{err: err}
 	}
+	store.NormalizeLogDirectory(&desired)
 	if err := validateKubernetesEdit(desired, edit); err != nil {
 		return settingsResult{err: err}
 	}
@@ -99,6 +106,12 @@ func updateSettings(ctx context.Context, app settingsServer, home string, edit s
 		}
 		if state.PID != 0 && state.SettingsSchema < required {
 			return settingsResult{err: errors.New("Restart the reverse proxy with the updated kuri binary before saving these settings.")}
+		}
+	}
+
+	if before.Logs.Directory != desired.Logs.Directory {
+		if _, err := accesslog.Open(store.LogOptions(desired), nil); err != nil {
+			return settingsResult{logError: err.Error(), err: err}
 		}
 	}
 
@@ -127,7 +140,7 @@ func updateSettings(ctx context.Context, app settingsServer, home string, edit s
 	if err != nil {
 		return settingsResult{err: err}
 	}
-	generalOnly := !explicitPort && edit.AutoStart != nil &&
+	generalOnly := !explicitPort && edit.AutoStart != nil && !edit.HasLogs() &&
 		before.ProxyFingerprint() == saved.ProxyFingerprint()
 	if generalOnly {
 		return settingsResult{saved: true, applied: true}

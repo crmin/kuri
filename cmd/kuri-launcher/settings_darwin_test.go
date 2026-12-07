@@ -72,6 +72,36 @@ func TestSettingsTabsAndAbout(t *testing.T) {
 	}
 }
 
+func TestLogSettingsPayload(t *testing.T) {
+	directory := t.TempDir()
+	output := strings.TrimSpace(string(settingsFixtureOutput(t, "log-settings", directory)))
+	name, payload, found := strings.Cut(output, "\t")
+	var edit settings.Edit
+	if !found || name != "log-settings" || json.Unmarshal([]byte(payload), &edit) != nil ||
+		edit.LogDirectory == nil || *edit.LogDirectory != filepath.Join(directory, "new folder") ||
+		edit.LogMaxSizeMiB == nil || *edit.LogMaxSizeMiB != "0" ||
+		edit.LogMaxAgeHours == nil || *edit.LogMaxAgeHours != "12" || edit.Port != nil {
+		t.Fatalf("log settings payload: %s", output)
+	}
+}
+
+func TestLogSettingsUseAppliedDirectory(t *testing.T) {
+	if got := strings.TrimSpace(string(settingsFixtureOutput(t, "log-actions", t.TempDir()))); got != "ok" {
+		t.Fatalf("log actions fixture: %s", got)
+	}
+}
+
+func TestLogSettingsCloseSavesOtherDrafts(t *testing.T) {
+	output := strings.TrimSpace(string(settingsFixtureOutput(t, "log-close", t.TempDir())))
+	name, payload, found := strings.Cut(output, "\t")
+	var edit settings.Edit
+	if !found || name != "log-close" || json.Unmarshal([]byte(payload), &edit) != nil ||
+		edit.LogMaxSizeMiB == nil || *edit.LogMaxSizeMiB != "24" || edit.LogMaxAgeHours != nil ||
+		edit.Port == nil || *edit.Port != "38473" {
+		t.Fatalf("Save All payload: %s", output)
+	}
+}
+
 func TestBookmarkSettingsTable(t *testing.T) {
 	if got := strings.TrimSpace(string(settingsFixtureOutput(t, "bookmark-table"))); got != "ok" {
 		t.Fatalf("bookmark table: %q", got)

@@ -48,14 +48,16 @@ Alias
 5. Settings Dialog에 상단 탭을 추가하고 각 tab에 기존 settings section을 나누어 배치해야 함. (사진1 참고)
 각 tab 항목은 다음과 같음
 - General
-    - General, Kubernetes section을 포함
+    - General, Kubernetes, Logs section을 순서대로 포함
+    - Logs 상단에서 로그 디렉터리, 최대 크기(정수 1~512 MiB), 최대 보관 기간(정수 1~8760시간)을 설정. 기본값은 `~/.kuri`, 100 MiB, 72시간. 저장하면 실행 중인 프록시에 반영하며, 디렉터리를 바꾸면 이전 로그 파일은 이전 위치에 보존
+    - 저장 버튼과 18pt 간격을 두고 Show Logs 및 Open Log Directory 배치. 두 버튼은 현재 적용된 로그 파일 또는 디렉터리를 열며 프록시가 정지했다면 저장한 경로를 사용
 - Network
     - Server, Port Forwarding section을 포함
 - About
     - App Icon과 우측에 App name, version을 포함해야 함 (사진2 참고)
     - 그 아래에는 "Repository"를 추가하고, `https://github.com/crmin/kuri` 경로를 링크로 연결
-    - 위 내용과 적절한 margin을 두고 Logs, Reset section을 포함
-    - Logs section 바로 위에 Setting Inport/Export section을 추가. section name은 더 적절한 표현이 있다면 대체될 수 있음.
+    - 위 내용과 적절한 margin을 두고 Settings Import/Export, Reset section을 포함
+    - Reset 위에 Settings Import/Export section을 배치
         - 두 개의 버튼을 배치: Import settings, Export settings
         - Import settings 버튼을 클릭하면 `*.yaml` 파일을 선택 할 수 있는 File dialog가 열림 (single file). 파일을 선택했다면 새로운 창으로 Dialog가 열려야 함:
             ```
