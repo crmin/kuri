@@ -50,7 +50,11 @@ func TestApplyLogSettingsWithoutRestart(t *testing.T) {
 		t.Fatalf("start proxy: %v", err)
 	}
 
-	directory := t.TempDir()
+	parent := t.TempDir()
+	directory := filepath.Join(parent, "original")
+	if err := os.Mkdir(directory, 0700); err != nil {
+		t.Fatal(err)
+	}
 	target := filepath.Join(directory, accesslog.Filename)
 	if err := os.WriteFile(target, []byte("foreign\n"), 0600); err != nil {
 		t.Fatal(err)
@@ -96,12 +100,28 @@ func TestApplyLogSettingsWithoutRestart(t *testing.T) {
 		t.Fatalf("live log settings were not confirmed: %+v %v", applied, err)
 	}
 	request()
+	renamed := filepath.Join(parent, "renamed")
+	if err := os.Rename(directory, renamed); err != nil {
+		t.Fatal(err)
+	}
+	_, saved, err = store.Update(ctx, func(cfg *settings.Config) error {
+		cfg.Logs.Directory = renamed
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	moved, err := app.ApplySettings(ctx, applied, saved.Fingerprint(), false)
+	if err != nil || moved.PID != initial.PID || moved.Port != port {
+		t.Fatalf("changing the name of the active directory: %+v %v", moved, err)
+	}
+	request()
 	cancel()
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
-	if log, err := os.ReadFile(target); err != nil || strings.Contains(string(log), "2000-01-01") ||
-		!strings.Contains(string(log), `"event":"request"`) || !strings.Contains(string(log), `"event":"stop"`) {
+	if log, err := os.ReadFile(filepath.Join(renamed, accesslog.Filename)); err != nil || strings.Contains(string(log), "2000-01-01") ||
+		strings.Count(string(log), `"event":"request"`) != 2 || !strings.Contains(string(log), `"event":"stop"`) {
 		t.Fatalf("bad log at the applied location: %s %v", log, err)
 	}
 	if log, err := os.ReadFile(original); err != nil || string(log) != string(oldLog) {

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -368,8 +369,15 @@ func TestLogRepairDoesNotPruneUnexpiredEntries(t *testing.T) {
 	if err := os.Rename(path, moved); err != nil {
 		t.Fatal(err)
 	}
+	foreign := []byte("another program's log\n")
+	if err := os.WriteFile(path, foreign, 0600); err != nil {
+		t.Fatal(err)
+	}
 	if err := writer.Write(Event{Event: "failed"}); err == nil {
 		t.Fatal("expected file replacement to fail")
+	}
+	if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, foreign) {
+		t.Fatalf("replacement file was modified: %q, %v", got, err)
 	}
 	if err := os.Rename(moved, path); err != nil {
 		t.Fatal(err)
@@ -396,6 +404,125 @@ func TestAppendRepairsTruncatedPreviousLine(t *testing.T) {
 	}
 	if got := events(t, path); len(got) != 1 || got[0].Event != "startup" {
 		t.Fatalf("existing partial JSON corrupted following entry: %+v", got)
+	}
+}
+
+func TestLogFollowsRenamedDirectory(t *testing.T) {
+	root := t.TempDir()
+	oldDir := filepath.Join(root, "old")
+	newDir := filepath.Join(root, "new")
+	if err := os.Mkdir(oldDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	options := Options{Directory: oldDir, DefaultDirectory: root, MaxBytes: 1 << 20, MaxAge: time.Hour}
+	writer, err := Open(options, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	event := Event{Event: "startup", PID: 42, Mode: "foreground"}
+	if err := writer.Write(event); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(oldDir, newDir); err != nil {
+		t.Fatal(err)
+	}
+	options.Directory = newDir
+	options.MaxBytes = 2 << 20
+	prepared, err := writer.Prepare(options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	save := func(install func()) error {
+		install()
+		return nil
+	}
+	path := filepath.Join(newDir, Filename)
+	moved := path + ".original"
+	if err := os.Rename(path, moved); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("external file"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Publish(prepared, save); err == nil {
+		t.Fatal("published a different file at the renamed directory")
+	}
+	if err := os.Rename(moved, path); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Publish(prepared, save); err != nil {
+		t.Fatal(err)
+	}
+	event.Event = "stop"
+	if err := writer.Write(event); err != nil {
+		t.Fatal(err)
+	}
+	if got := events(t, path); len(got) != 2 || got[0].Event != "startup" || got[1].Event != "stop" {
+		t.Fatalf("renamed log did not continue: %+v", got)
+	}
+}
+
+func TestLogRecoversAfterFileRemoval(t *testing.T) {
+	for _, maxAge := range []time.Duration{time.Hour, time.Second} {
+		t.Run(maxAge.String(), func(t *testing.T) {
+			directory := t.TempDir()
+			path := filepath.Join(directory, Filename)
+			writer, err := Open(Options{Directory: directory, DefaultDirectory: directory, MaxBytes: 1 << 20, MaxAge: maxAge}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			now := time.Now().UTC()
+			writer.now = func() time.Time { return now }
+			if err := writer.Write(Event{Event: "first"}); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(path, path+".old"); err != nil {
+				t.Fatal(err)
+			}
+			now = now.Add(2 * time.Second)
+			for _, name := range []string{"new", "next"} {
+				if err := writer.Write(Event{Event: name}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := events(t, path); len(got) != 2 || got[0].Event != "new" || got[1].Event != "next" {
+				t.Fatalf("log did not resume: %+v", got)
+			}
+			if got := events(t, path+".old"); len(got) != 1 || got[0].Event != "first" {
+				t.Fatalf("previous log was changed: %+v", got)
+			}
+		})
+	}
+}
+
+func TestLogPublishLeavesWriterUnchangedWhenCommitFails(t *testing.T) {
+	directory := t.TempDir()
+	path := filepath.Join(directory, Filename)
+	options := Options{Directory: directory, DefaultDirectory: directory, MaxBytes: 1 << 20, MaxAge: time.Hour}
+	writer, err := Open(options, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Write(Event{Event: "original"}); err != nil {
+		t.Fatal(err)
+	}
+	options.Directory = t.TempDir()
+	prepared, err := writer.Prepare(options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sentinel := errors.New("settings changed before publication")
+	if err := writer.Publish(prepared, func(func()) error { return sentinel }); !errors.Is(err, sentinel) {
+		t.Fatalf("publish returned %v", err)
+	}
+	if err := writer.Write(Event{Event: "after failed publication"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := events(t, path); len(got) != 2 {
+		t.Fatalf("old writer did not remain active: %+v", got)
+	}
+	if _, err := os.Stat(filepath.Join(options.Directory, Filename)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("failed publication wrote to the new destination: %v", err)
 	}
 }
 

@@ -84,14 +84,14 @@ func Open(options Options, console *Console) (*Writer, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Writer{console: console, now: time.Now, logFile: *candidate.file}, nil
+	return &Writer{console: console, now: time.Now, logFile: candidate.file}, nil
 }
 
 // PreparedLog is published by the daemon only after its settings snapshot
 // and listener are confirmed. Opening the candidate leaves the old log usable.
 type PreparedLog struct {
-	file    *logFile
-	options Options
+	file       logFile
+	reuseIndex bool
 }
 
 func (w *Writer) Prepare(options Options) (PreparedLog, error) {
@@ -101,14 +101,26 @@ func (w *Writer) Prepare(options Options) (PreparedLog, error) {
 	return openLog(options, current)
 }
 
-func (w *Writer) Apply(prepared PreparedLog) {
+// Publish acquires the writer lock before the caller acquires its publication
+// locks. The caller installs the verified state only after its own checks pass.
+func (w *Writer) Publish(prepared PreparedLog, publish func(install func()) error) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if prepared.file != nil {
-		w.logFile = *prepared.file
+	next := prepared.file
+	if prepared.reuseIndex {
+		if !os.SameFile(w.directoryInfo, next.directoryInfo) {
+			return errors.New("The active log directory changed before settings could be applied.")
+		}
+		next.info, next.records = w.info, w.records
+		next.oldest, next.size, next.needsRepair = w.oldest, w.size, w.needsRepair
 	}
-	w.maxBytes = prepared.options.MaxBytes
-	w.maxAge = prepared.options.MaxAge
+	if err := next.checkDirectory(); err != nil {
+		return err
+	}
+	if err := next.checkDestination(); err != nil {
+		return err
+	}
+	return publish(func() { w.logFile = next })
 }
 
 // Validate checks a destination before saving it without building an index.
@@ -120,20 +132,18 @@ func Validate(options Options) error {
 	return logDirectoryError(options, target.inspect(false))
 }
 
-func openLog(options Options, current os.FileInfo) (prepared PreparedLog, err error) {
+func openLog(options Options, current os.FileInfo) (PreparedLog, error) {
 	target, err := resolveLog(options)
 	if err != nil {
 		return PreparedLog{}, logDirectoryError(options, err)
 	}
-	prepared.options = options
 	if current != nil && os.SameFile(current, target.directoryInfo) {
-		return prepared, nil
+		return PreparedLog{file: target, reuseIndex: true}, nil
 	}
 	if err := target.inspect(true); err != nil {
 		return PreparedLog{}, logDirectoryError(options, err)
 	}
-	prepared.file = &target
-	return prepared, nil
+	return PreparedLog{file: target}, nil
 }
 
 func logDirectoryError(options Options, err error) error {
@@ -202,6 +212,31 @@ func (w *logFile) checkCurrent(info os.FileInfo) error {
 	return nil
 }
 
+func (w *logFile) checkDirectory() error {
+	info, err := os.Stat(filepath.Dir(w.path))
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(w.directoryInfo, info) {
+		return errors.New("The log directory changed outside kuri.")
+	}
+	return nil
+}
+
+func (w *logFile) checkDestination() error {
+	info, err := os.Lstat(w.path)
+	if w.info == nil && errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if err := regularLog(info); err != nil {
+		return err
+	}
+	return w.checkCurrent(info)
+}
+
 func (w *logFile) add(entry record) {
 	w.records = append(w.records, entry)
 	if w.oldest.IsZero() || entry.time.Before(w.oldest) {
@@ -243,11 +278,28 @@ func (w *Writer) Write(event Event) error {
 	} else if len(newLine) > 0 {
 		err = w.append(event.Time, newLine)
 	}
+	if w.info != nil && len(newLine) > 0 && errors.Is(err, os.ErrNotExist) {
+		err = w.resumeMissing(event.Time, newLine)
+	}
 	if err != nil {
 		return fmt.Errorf("write access log: %w", err)
 	}
 	w.console.Enqueue(line)
 	return nil
+}
+
+func (w *logFile) resumeMissing(timestamp time.Time, line []byte) error {
+	if err := w.checkDirectory(); err != nil {
+		return err
+	}
+	fresh := *w
+	fresh.info, fresh.records = nil, nil
+	fresh.oldest, fresh.size, fresh.needsRepair = time.Time{}, 0, false
+	err := fresh.append(timestamp, line) // Creates exclusively when info is nil.
+	if fresh.info != nil {
+		*w = fresh
+	}
+	return err
 }
 
 func (w *logFile) append(timestamp time.Time, line []byte) error {
@@ -306,6 +358,8 @@ func (w *logFile) compact(cutoff, timestamp time.Time, line []byte) error {
 		if err := w.checkCurrent(info); err != nil {
 			return err
 		}
+	} else if err := w.checkDestination(); err != nil {
+		return err
 	}
 	replacement, err := os.CreateTemp(filepath.Dir(w.path), ".access-*.tmp")
 	if err != nil {
@@ -353,14 +407,7 @@ func (w *logFile) compact(cutoff, timestamp time.Time, line []byte) error {
 			return err
 		}
 	} else {
-		info, err := os.Lstat(w.path)
-		if err != nil {
-			return err
-		}
-		if err := regularLog(info); err != nil {
-			return err
-		}
-		if err := w.checkCurrent(info); err != nil {
+		if err := w.checkDestination(); err != nil {
 			return err
 		}
 		if err := os.Rename(replacement.Name(), w.path); err != nil {

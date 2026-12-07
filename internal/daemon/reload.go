@@ -170,48 +170,49 @@ func (r *proxyRuntime) apply(ctx context.Context, fingerprint string, retainPort
 			return err
 		}
 	}
-	logChanged := cfg.Logs != original.Logs
-	var preparedLog accesslog.PreparedLog
-	if logChanged {
-		preparedLog, err = r.logger.Prepare(store.LogOptions(cfg))
-		if err != nil {
-			return err
-		}
-	}
-
-	return store.WithSnapshot(ctx, func(latest settings.Config) error {
-		if latest.Fingerprint() != fingerprint {
-			return ErrSettingsChanged
-		}
-		r.mu.Lock()
-		defer r.mu.Unlock()
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if r.closed {
-			return errors.New("The reverse proxy is shutting down.")
-		}
-		if listeners != nil {
-			if err := r.replaceListeners(listeners); err != nil {
+	publish := func(installLog func()) error {
+		return store.WithSnapshot(ctx, func(latest settings.Config) error {
+			if latest.Fingerprint() != fingerprint {
+				return ErrSettingsChanged
+			}
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			if err := ctx.Err(); err != nil {
 				return err
 			}
-			listeners = nil
-		}
-		if logChanged {
-			r.logger.Apply(preparedLog)
-		}
-		if next != nil {
-			r.current, next = next, nil
-			previous.manager.UpdatePolicy(original.PortForward, func(string) bool { return false })
-			r.workers.Go(func() {
-				if err := previous.close(); err != nil {
-					r.logError(err)
+			if r.closed {
+				return errors.New("The reverse proxy is shutting down.")
+			}
+			if listeners != nil {
+				if err := r.replaceListeners(listeners); err != nil {
+					return err
 				}
-			})
-		}
-		r.install(cfg)
-		return nil
-	})
+				listeners = nil
+			}
+			if installLog != nil {
+				installLog()
+			}
+			if next != nil {
+				r.current, next = next, nil
+				previous.manager.UpdatePolicy(original.PortForward, func(string) bool { return false })
+				r.workers.Go(func() {
+					if err := previous.close(); err != nil {
+						r.logError(err)
+					}
+				})
+			}
+			r.install(cfg)
+			return nil
+		})
+	}
+	if cfg.Logs == original.Logs {
+		return publish(nil)
+	}
+	prepared, err := r.logger.Prepare(store.LogOptions(cfg))
+	if err != nil {
+		return err
+	}
+	return r.logger.Publish(prepared, publish)
 }
 
 func (r *proxyRuntime) state(state State) State {
