@@ -126,8 +126,12 @@ func (w *Writer) Write(event Event) error {
 	if event.Time.Before(cutoff) {
 		newLine = nil
 	}
-	if w.needsRepair || (!w.oldest.IsZero() && w.oldest.Before(cutoff)) ||
-		w.size+int64(len(newLine)) > w.maxBytes {
+	expired := !w.oldest.IsZero() && w.oldest.Before(cutoff)
+	if expired {
+		// Make room for the next expirations in the same file replacement.
+		cutoff = cutoff.Add(min(time.Hour, maxLogAge/16))
+	}
+	if w.needsRepair || expired || w.size+int64(len(newLine)) > w.maxBytes {
 		err = w.compact(cutoff, event.Time, newLine)
 	} else if len(newLine) > 0 {
 		err = w.append(event.Time, newLine)
@@ -165,9 +169,12 @@ func (w *Writer) compact(cutoff, timestamp time.Time, line []byte) error {
 			total += entry.size
 		}
 	}
-	for total > w.maxBytes {
-		total -= keep[0].size
-		keep = keep[1:]
+	if total > w.maxBytes {
+		target := max(w.maxBytes-w.maxBytes/10, int64(len(line)))
+		for total > target {
+			total -= keep[0].size
+			keep = keep[1:]
+		}
 	}
 
 	var original *os.File

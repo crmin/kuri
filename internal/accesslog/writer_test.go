@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -27,7 +29,7 @@ func TestLogRetentionBeforeAppend(t *testing.T) {
 		}
 	}
 	write("first")
-	now = origin.Add(time.Hour)
+	now = origin.Add(2 * time.Hour)
 	write("second")
 	now = origin.Add(72 * time.Hour)
 	write("third")
@@ -57,7 +59,7 @@ func TestLogRetentionBeforeAppend(t *testing.T) {
 	write("appended")
 	got = events(t, path)
 	if len(got) != 3 || got[0].Event != "third" || got[2].Event != "appended" {
-		t.Fatalf("capacity trimming did not remove only the earliest line: %+v", got)
+		t.Fatalf("capacity trimming did not preserve the latest lines in order: %+v", got)
 	}
 }
 
@@ -85,6 +87,147 @@ func TestConcurrentLogWritesMirrorInFileOrder(t *testing.T) {
 	data, err := os.ReadFile(path)
 	if err != nil || !bytes.Equal(data, console.Bytes()) || len(events(t, path)) != 30 {
 		t.Fatalf("incomplete or disordered console fanout: %v", err)
+	}
+}
+
+func TestLogSizeCompactionLeavesHeadroom(t *testing.T) {
+	for _, capBytes := range []int64{128 * 1024, 100 * 1024 * 1024} {
+		t.Run(fmt.Sprint(capBytes), func(t *testing.T) {
+			testLogCompaction(t, capBytes, 8)
+		})
+	}
+}
+
+func TestRepeatedWritesStayBelowCompactionThreshold(t *testing.T) {
+	testLogCompaction(t, 2*1024*1024, 256)
+}
+
+func testLogCompaction(t *testing.T, capBytes int64, count int) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "access.log")
+	now := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
+	entry := Event{Time: now, Event: strings.Repeat("x", 256)}
+	line, err := json.Marshal(entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	line = append(line, '\n')
+	seed := bytes.Repeat(line, int(capBytes)/len(line))
+	if err := os.WriteFile(path, seed, 0600); err != nil {
+		t.Fatal(err)
+	}
+	writer, err := Open(path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writer.maxBytes = capBytes
+	writer.now = func() time.Time { return now }
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var replacements int
+	var logicalBytes int64
+	start := time.Now()
+	for range count {
+		if err := writer.Write(Event{Time: now, Event: entry.Event}); err != nil {
+			t.Fatal(err)
+		}
+		after, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if os.SameFile(before, after) {
+			logicalBytes += after.Size() - before.Size()
+		} else {
+			replacements++
+			logicalBytes += after.Size()
+		}
+		before = after
+	}
+	t.Logf("cap=%d requests=%d new=%d logical=%d replacements=%d latency_total=%s", capBytes, count, count*len(line), logicalBytes, replacements, time.Since(start))
+	if replacements != 1 || before.Size() > capBytes {
+		t.Fatalf("got %d replacements, file size %d; want one replacement, size <= %d", replacements, before.Size(), capBytes)
+	}
+}
+
+func TestLogAgeCompactionPrunesUpcomingExpirations(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "access.log")
+	writer, err := Open(path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
+	writer.now = func() time.Time { return now }
+	for _, event := range []Event{
+		{Time: now, Event: "retained"},
+		{Time: now.Add(-72 * time.Hour), Event: "expires first"},
+		{Time: now.Add(-71*time.Hour - 30*time.Minute), Event: "expires soon"},
+	} {
+		if err := writer.Write(event); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now = now.Add(time.Second)
+	if err := writer.Write(Event{Event: "new"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := events(t, path); len(got) != 2 || got[0].Event != "retained" || got[1].Event != "new" {
+		t.Fatalf("unexpected retained events: %+v", got)
+	}
+}
+
+func TestLogRetainsOversizedButAllowedEntry(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "access.log")
+	writer, err := Open(path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writer.now = func() time.Time { return time.Unix(0, 0) }
+	writer.maxBytes = 1024
+	if err := writer.Write(Event{Event: strings.Repeat("x", 256)}); err != nil {
+		t.Fatal(err)
+	}
+	large := strings.Repeat("y", 960)
+	if err := writer.Write(Event{Event: large}); err != nil {
+		t.Fatal(err)
+	}
+	if got := events(t, path); len(got) != 1 || got[0].Event != large {
+		t.Fatalf("large valid entry should be retained")
+	}
+}
+
+func TestLogRepairDoesNotPruneUnexpiredEntries(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "access.log")
+	now := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
+	line, err := json.Marshal(Event{Time: now.Add(-71*time.Hour - 30*time.Minute), Event: "valid"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := append(line, []byte("\n{\"event\":")...)
+	if err := os.WriteFile(path, original, 0600); err != nil {
+		t.Fatal(err)
+	}
+	writer, err := Open(path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writer.now = func() time.Time { return now }
+	moved := path + ".backup"
+	if err := os.Rename(path, moved); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Write(Event{Event: "failed"}); err == nil {
+		t.Fatal("expected file replacement to fail")
+	}
+	if err := os.Rename(moved, path); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Write(Event{Event: "retried"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := events(t, path); len(got) != 2 || got[0].Event != "valid" || got[1].Event != "retried" {
+		t.Fatalf("unexpected events after recovery: %+v", got)
 	}
 }
 

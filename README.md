@@ -119,7 +119,7 @@ By default, a port forward stays open for 60 minutes after the latest request. Y
 
 Auto Healing is on by default. kuri sends `HEAD /` through open forwards every 10 seconds and tries to restore failed reusable forwards until they expire. You can change the interval or disable automatic checks and recovery in **Settings > Network**.
 
-The access log at `~/.kuri/access.log` records request outcomes and proxy start and stop events in JSON Lines format. Before appending, kuri removes entries older than 72 hours and trims the file to stay within 100 MiB.
+The access log at `~/.kuri/access.log` records request outcomes and proxy start and stop events in JSON Lines format. kuri checks the 72-hour and 100 MiB limits before each append. When entries expire, kuri also removes entries due to expire within the next hour. When an append would exceed 100 MiB, kuri removes the earliest entries to make about 10 MiB of room.
 
 ## Build from source
 
