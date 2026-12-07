@@ -520,17 +520,19 @@ static NSString *settingsString(id value) {
     BOOL forwardEdit = pending[@"minutes"] || pending[@"min_port"] || pending[@"max_port"] || pending[@"check_seconds"];
     BOOL logEdit = pending[@"log_directory"] || pending[@"log_max_size_mib"] || pending[@"log_max_age_hours"];
     BOOL reset = [pending[@"reset"] boolValue];
+    BOOL showLogError = logError.length != 0;
+    BOOL networkEditFailed = error.length && !saved && !showLogError;
     if (pending[@"port"] || (reset && applied)) self.portDraftUnapplied = portError.length != 0;
     if (portError.length || hostEdit || reset) {
         self.serverError.textColor = NSColor.systemRedColor;
-        self.serverError.stringValue = portError ?: ((hostEdit && !saved) ? error ?: @"" : @"");
+        self.serverError.stringValue = portError ?: ((hostEdit && networkEditFailed) ? error : @"");
         self.serverError.hidden = !self.serverError.stringValue.length;
     }
     if (forwardEdit || reset) {
-        self.forwardError.stringValue = (!hostEdit && forwardEdit && !saved) ? error ?: @"" : @"";
+        self.forwardError.stringValue = (!hostEdit && forwardEdit && networkEditFailed) ? error : @"";
         self.forwardError.hidden = !self.forwardError.stringValue.length;
     }
-    if (logEdit || reset) {
+    if (logEdit || reset || showLogError) {
         self.logError.stringValue = logError ?: @"";
         self.logError.hidden = !self.logError.stringValue.length;
     }
@@ -612,10 +614,10 @@ static NSString *settingsString(id value) {
             self.aliasError.hidden = NO;
         }
     }
-    if (!self.logError.hidden && logEdit) {
+    if (showLogError) {
         [self selectTab:@"General"];
         [self reveal:self.logError];
-    } else if (portError.length || (error.length && !saved && (hostEdit || forwardEdit))) {
+    } else if (portError.length || (networkEditFailed && (hostEdit || forwardEdit))) {
         [self selectTab:@"Network"];
         [self reveal:(hostEdit || portError.length) ? self.serverError : self.forwardError];
     }

@@ -1038,7 +1038,8 @@ int main(int argc, char **argv) {
             puts([titles componentsJoinedByString:@" "].UTF8String);
             return 0;
         }
-        if (argc == 3 && (!strcmp(argv[1], "log-settings") || !strcmp(argv[1], "log-actions") || !strcmp(argv[1], "log-close"))) {
+        if (argc == 3 && (!strcmp(argv[1], "log-settings") || !strcmp(argv[1], "log-actions") ||
+                          !strcmp(argv[1], "log-close") || !strcmp(argv[1], "log-error-routing"))) {
             [NSApplication sharedApplication];
             settings = [[[KuriSettings alloc] init] autorelease];
             NSString *directory = [NSString stringWithUTF8String:argv[2]];
@@ -1116,6 +1117,38 @@ int main(int argc, char **argv) {
                 logModalResponse = NSAlertFirstButtonReturn;
                 caseName = @"log-close";
                 [settings confirmClose:NO];
+                return 0;
+            }
+            if (!strcmp(argv[1], "log-error-routing")) {
+                NSMutableDictionary *failed = [[reply mutableCopy] autorelease];
+                failed[@"error"] = @"Could not use the log directory.";
+                failed[@"log_error"] = failed[@"error"];
+                NSTextField *port = fields[@"port"], *minimumPort = fields[@"min_port"];
+                NSTextField *logError = [settings valueForKey:@"logError"];
+                NSTextField *serverError = [settings valueForKey:@"serverError"];
+                NSTextField *forwardError = [settings valueForKey:@"forwardError"];
+                port.stringValue = @"38473";
+                minimumPort.stringValue = @"30001";
+                size.stringValue = @"0";
+
+                [settings selectTab:@"About"];
+                [settings setValue:@{@"reset": @YES} forKey:@"pending"];
+                [settings applyResponse:failed];
+                require([tabs.selectedTabViewItem.identifier isEqual:@"General"]);
+                require(!logError.hidden && [logError.stringValue isEqual:failed[@"log_error"]]);
+                require(port.stringValue.intValue == 38473 && minimumPort.stringValue.intValue == 30001);
+
+                for (NSDictionary *pending in @[@{@"port": @"38473", @"log_max_size_mib": @"0"},
+                                                 @{@"min_port": @"30001", @"log_max_size_mib": @"0"}]) {
+                    [settings selectTab:@"Network"];
+                    [settings setValue:pending forKey:@"pending"];
+                    [settings applyResponse:failed];
+                    require([tabs.selectedTabViewItem.identifier isEqual:@"General"]);
+                    require(!logError.hidden && serverError.hidden && forwardError.hidden);
+                    require([size.stringValue isEqual:@"0"] && [port.stringValue isEqual:@"38473"] &&
+                            [minimumPort.stringValue isEqual:@"30001"]);
+                }
+                puts("ok");
                 return 0;
             }
             NSFileManager *manager = NSFileManager.defaultManager;

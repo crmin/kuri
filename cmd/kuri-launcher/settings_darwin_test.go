@@ -102,6 +102,12 @@ func TestLogSettingsCloseSavesOtherDrafts(t *testing.T) {
 	}
 }
 
+func TestLogErrorRouting(t *testing.T) {
+	if got := strings.TrimSpace(string(settingsFixtureOutput(t, "log-error-routing", t.TempDir()))); got != "ok" {
+		t.Fatalf("log error routing fixture: %s", got)
+	}
+}
+
 func TestBookmarkSettingsTable(t *testing.T) {
 	if got := strings.TrimSpace(string(settingsFixtureOutput(t, "bookmark-table"))); got != "ok" {
 		t.Fatalf("bookmark table: %q", got)
