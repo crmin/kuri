@@ -92,7 +92,7 @@ func (s Store) update(ctx context.Context, change func(*Config) error, repair bo
 			return before, before, err
 		}
 	}
-	if err := after.Validate(); err != nil {
+	if err := s.validate(&after); err != nil {
 		return before, before, err
 	}
 	if !exists || repair || before.Fingerprint() != after.Fingerprint() {
@@ -126,10 +126,24 @@ func (s Store) readAt(path string) (Config, bool, error) {
 	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
 		return Config{}, true, errors.New("The kuri settings file must contain one YAML document.")
 	}
-	if err := cfg.Validate(); err != nil {
+	if err := s.validate(&cfg); err != nil {
 		return Config{}, true, fmt.Errorf("read kuri settings: %w", err)
 	}
 	return cfg, true, nil
+}
+
+func (s Store) NormalizeLogDirectory(cfg *Config) {
+	if cfg.Logs.Directory == s.Directory() {
+		cfg.Logs.Directory = ""
+	}
+}
+
+func (s Store) validate(cfg *Config) error {
+	if err := cfg.Validate(); err != nil {
+		return err
+	}
+	s.NormalizeLogDirectory(cfg)
+	return nil
 }
 
 func openSettingsFile(path string) (*os.File, error) {

@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -60,10 +61,73 @@ func (s *testSettingsServer) ApplySettings(_ context.Context, state daemon.State
 		return daemon.State{}, daemon.ErrPortOccupied
 	}
 	s.state.Port, s.state.ProxyFingerprint = cfg.Server.Port, cfg.ProxyFingerprint()
+	s.state.AppliedSettings = &cfg
 	if len(kubeconfig) > 0 && kubeconfig[0] != "" {
 		s.state.KubeconfigFingerprint = kubeconfig[0]
 	}
 	return s.state, nil
+}
+
+func TestSaveLogSettingsChecksProxySchema(t *testing.T) {
+	home := t.TempDir()
+	store := settings.NewStore(home)
+	initial, err := store.Ensure(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := &testSettingsServer{store: store, state: daemon.State{
+		PID: 123, SettingsSchema: 3, Port: initial.Server.Port, ProxyFingerprint: initial.ProxyFingerprint(),
+	}}
+	if result := updateSettings(t.Context(), app, home, settings.Edit{LogMaxAgeHours: new("12")}); result.saved || result.err == nil {
+		t.Fatalf("old proxy accepted new log settings: %+v", result)
+	}
+	if cfg, err := store.Read(); err != nil || cfg.Fingerprint() != initial.Fingerprint() {
+		t.Fatalf("failed schema check changed YAML: %+v %v", cfg, err)
+	}
+}
+
+func TestLogSettingsSaveAndApplyFailure(t *testing.T) {
+	home := t.TempDir()
+	directory := t.TempDir()
+	store := settings.NewStore(home)
+	initial, err := store.Ensure(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := &testSettingsServer{store: store, state: daemon.State{
+		PID: 123, SettingsSchema: settings.SettingsSchemaVersion, Port: initial.Server.Port,
+		ProxyFingerprint: initial.ProxyFingerprint(), AppliedSettings: &initial,
+	}}
+	target := filepath.Join(directory, "access.log")
+	if err := os.WriteFile(target, []byte("foreign"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	edit := settings.Edit{LogDirectory: &directory, LogMaxSizeMiB: new("12"), LogMaxAgeHours: new("24")}
+	if result := updateSettings(t.Context(), app, home, edit); result.saved || result.err == nil {
+		t.Fatalf("saved settings with an invalid destination: %+v", result)
+	}
+	if err := os.Remove(target); err != nil {
+		t.Fatal(err)
+	}
+	app.beforeApply = func(settings.Config, string) error { return errors.New("runtime has no access") }
+	if result := updateSettings(t.Context(), app, home, edit); !result.saved || result.applied || result.err == nil {
+		t.Fatalf("failed to distinguish save from runtime apply: %+v", result)
+	}
+	if view := loadSettingsView(t.Context(), home, app); !view.ApplyPending ||
+		view.ActiveLogDirectory != store.Directory() || view.LogSettings.Directory != directory {
+		t.Fatalf("log actions do not point to the active directory: %+v", view)
+	}
+	app.beforeApply = nil
+	if result := updateSettings(t.Context(), app, home, settings.Edit{}); !result.applied || result.err != nil {
+		t.Fatalf("could not retry the saved settings: %+v", result)
+	}
+	if view := loadSettingsView(t.Context(), home, app); view.ApplyPending || view.ActiveLogDirectory != directory {
+		t.Fatalf("log actions did not adopt the applied directory: %+v", view)
+	}
+	app.state = daemon.State{}
+	if view := loadSettingsView(t.Context(), home, app); view.ActiveLogDirectory != directory {
+		t.Fatalf("stopped proxy did not show the saved directory: %+v", view)
+	}
 }
 
 func (s *testSettingsServer) Start(ctx context.Context) (int, error) {

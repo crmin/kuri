@@ -16,6 +16,11 @@
 - (void)changeContext:(NSSwitch *)sender;
 - (void)saveServer:(id)sender;
 - (void)saveForward:(id)sender;
+- (void)saveLogs:(id)sender;
+- (void)chooseLogDirectory:(id)sender;
+- (void)confirmClose:(BOOL)quit;
+- (void)showLogs:(id)sender;
+- (void)openLogDirectory:(id)sender;
 - (void)renderStyles:(NSDictionary *)server;
 - (void)openTransferDialog:(BOOL)importing keepingSelection:(NSArray *)selection;
 - (void)updateControls;
@@ -73,6 +78,39 @@ static NSDictionary *bookmarkRequest;
 static uint64_t bookmarkSequence;
 static uint64_t canceledBookmarkSequence;
 static NSUInteger canceledBookmarkRequests;
+static NSString *openedLogFile;
+static NSURL *openedLogDirectory;
+static NSURL *chosenLogDirectory;
+static NSModalResponse logModalResponse;
+
+static BOOL captureLogTask(NSTask *task, SEL selector, NSError **error) {
+    require([task.executableURL.path isEqual:@"/usr/bin/open"] && [task.arguments.firstObject isEqual:@"-t"]);
+    openedLogFile = [[task.arguments lastObject] copy];
+    return YES;
+}
+
+static BOOL captureLogDirectory(NSWorkspace *workspace, SEL selector, NSURL *url) {
+    openedLogDirectory = [url retain];
+    return YES;
+}
+
+static void completeLogDirectoryPanel(NSOpenPanel *panel, SEL selector, NSWindow *window, void (^completion)(NSModalResponse)) {
+    require(panel.canChooseDirectories && !panel.canChooseFiles && !panel.allowsMultipleSelection);
+    completion(logModalResponse);
+}
+
+static NSURL *logPanelURL(NSOpenPanel *panel, SEL selector) { return chosenLogDirectory; }
+
+static void completeLogCloseAlert(NSAlert *alert, SEL selector, NSWindow *window, void (^completion)(NSModalResponse)) {
+    require([alert.buttons.firstObject.title isEqual:@"Save All"]);
+    require([alert.buttons[1].title isEqual:@"Discard Changes"] && [alert.buttons[2].title isEqual:@"Cancel"]);
+    completion(logModalResponse);
+}
+
+static NSStackView *settingsTabSections(NSTabView *tabs, NSString *name) {
+    NSScrollView *scroll = (NSScrollView *)[tabs tabViewItemAtIndex:[tabs indexOfTabViewItemWithIdentifier:name]].view;
+    return (NSStackView *)scroll.documentView.subviews.firstObject;
+}
 
 static NSEvent *windowKeyEvent(NSWindow *window, NSString *characters, unsigned short key, NSEventModifierFlags modifiers) {
     return [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:modifiers
@@ -998,6 +1036,134 @@ int main(int argc, char **argv) {
             [settings selectTab:@"Network"];
             if (![port.stringValue isEqualToString:@"38473"] || ![settings.window.toolbar.selectedItemIdentifier isEqualToString:@"Network"]) abort();
             puts([titles componentsJoinedByString:@" "].UTF8String);
+            return 0;
+        }
+        if (argc == 3 && (!strcmp(argv[1], "log-settings") || !strcmp(argv[1], "log-actions") ||
+                          !strcmp(argv[1], "log-close") || !strcmp(argv[1], "log-error-routing"))) {
+            [NSApplication sharedApplication];
+            settings = [[[KuriSettings alloc] init] autorelease];
+            NSString *directory = [NSString stringWithUTF8String:argv[2]];
+            NSString *applied = [directory stringByAppendingPathComponent:@"active"];
+            NSDictionary *reply = @{
+                @"config": @{@"port_forward": @{}, @"server": @{@"port": @80}},
+                @"log_settings": @{@"directory": directory, @"max_size_mib": @100, @"max_age_hours": @72},
+                @"active_log_directory": applied,
+            };
+            [settings applyResponse:reply];
+            NSTabView *tabs = [settings valueForKey:@"tabs"];
+            NSStackView *logRow = (NSStackView *)settingsTabSections(tabs, @"General").arrangedSubviews.lastObject;
+            require([[(NSTextField *)logRow.arrangedSubviews.firstObject stringValue] isEqual:@"Logs"]);
+            NSStackView *logs = (NSStackView *)logRow.arrangedSubviews.lastObject;
+            for (NSStackView *aboutSection in settingsTabSections(tabs, @"About").arrangedSubviews) {
+                NSTextField *title = (NSTextField *)aboutSection.arrangedSubviews.firstObject;
+                require(![title isKindOfClass:NSTextField.class] || ![title.stringValue isEqual:@"Logs"]);
+            }
+            NSStackView *actions = (NSStackView *)logs.arrangedSubviews.lastObject;
+            NSButton *save = nil;
+            for (NSView *view in logs.arrangedSubviews) {
+                if ([view isKindOfClass:NSButton.class] && [((NSButton *)view).title isEqual:@"Save Log Settings"]) {
+                    save = (NSButton *)view;
+                }
+            }
+            require(save && [logs customSpacingAfterView:save] == 18);
+            require([[(NSButton *)actions.arrangedSubviews[0] title] isEqual:@"Show Logs"]);
+            require([[(NSButton *)actions.arrangedSubviews[1] title] isEqual:@"Open Log Directory"]);
+            NSDictionary *fields = [settings valueForKey:@"fields"];
+            NSTextField *path = fields[@"log_directory"], *size = fields[@"log_max_size_mib"], *age = fields[@"log_max_age_hours"];
+            require([path.stringValue isEqual:directory] && [size.stringValue isEqual:@"100"] && [age.stringValue isEqual:@"72"]);
+            for (NSAppearanceName appearance in @[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]) {
+                settings.window.appearance = [NSAppearance appearanceNamed:appearance];
+                [settings.window setContentSize:settings.window.minSize];
+                [settings.window.contentView layoutSubtreeIfNeeded];
+                require(NSWidth(path.frame) > 160);
+            }
+            if (!strcmp(argv[1], "log-settings")) {
+                NSOpenPanel *panel = NSOpenPanel.openPanel;
+                method_setImplementation(class_getInstanceMethod(panel.class, @selector(beginSheetModalForWindow:completionHandler:)), (IMP)completeLogDirectoryPanel);
+                method_setImplementation(class_getInstanceMethod(panel.class, @selector(URL)), (IMP)logPanelURL);
+                chosenLogDirectory = [NSURL fileURLWithPath:[directory stringByAppendingPathComponent:@"new folder"] isDirectory:YES];
+                logModalResponse = NSModalResponseCancel;
+                [settings chooseLogDirectory:nil];
+                require([path.stringValue isEqual:directory]);
+                logModalResponse = NSModalResponseOK;
+                [settings chooseLogDirectory:nil];
+                require([path.stringValue isEqual:chosenLogDirectory.path]);
+                ((NSTextField *)fields[@"port"]).stringValue = @"38473";
+                size.stringValue = @"0";
+                age.stringValue = @"12";
+                caseName = @"log-settings";
+                [settings saveLogs:nil];
+                NSMutableDictionary *failed = [[reply mutableCopy] autorelease];
+                failed[@"error"] = @"Enter a maximum log size from 1 to 512 MiB.";
+                failed[@"log_error"] = failed[@"error"];
+                [settings applyResponse:failed];
+                require([size.stringValue isEqual:@"0"] && [age.stringValue isEqual:@"12"]);
+                require([((NSTextField *)fields[@"port"]).stringValue isEqual:@"38473"]);
+                require(![[settings valueForKey:@"logError"] isHidden]);
+                return 0;
+            }
+            if (!strcmp(argv[1], "log-close")) {
+                method_setImplementation(class_getInstanceMethod(NSAlert.class, @selector(beginSheetModalForWindow:completionHandler:)), (IMP)completeLogCloseAlert);
+                age.stringValue = @"18";
+                logModalResponse = NSAlertThirdButtonReturn;
+                [settings confirmClose:NO];
+                require([age.stringValue isEqual:@"18"] && ![[settings valueForKey:@"busy"] boolValue]);
+                logModalResponse = NSAlertSecondButtonReturn;
+                [settings confirmClose:NO];
+                require(![[settings valueForKey:@"busy"] boolValue]);
+                [settings applyResponse:reply];
+                size.stringValue = @"24";
+                ((NSTextField *)fields[@"port"]).stringValue = @"38473";
+                logModalResponse = NSAlertFirstButtonReturn;
+                caseName = @"log-close";
+                [settings confirmClose:NO];
+                return 0;
+            }
+            if (!strcmp(argv[1], "log-error-routing")) {
+                NSMutableDictionary *failed = [[reply mutableCopy] autorelease];
+                failed[@"error"] = @"Could not use the log directory.";
+                failed[@"log_error"] = failed[@"error"];
+                NSTextField *port = fields[@"port"], *minimumPort = fields[@"min_port"];
+                NSTextField *logError = [settings valueForKey:@"logError"];
+                NSTextField *serverError = [settings valueForKey:@"serverError"];
+                NSTextField *forwardError = [settings valueForKey:@"forwardError"];
+                port.stringValue = @"38473";
+                minimumPort.stringValue = @"30001";
+                size.stringValue = @"0";
+
+                [settings selectTab:@"About"];
+                [settings setValue:@{@"reset": @YES} forKey:@"pending"];
+                [settings applyResponse:failed];
+                require([tabs.selectedTabViewItem.identifier isEqual:@"General"]);
+                require(!logError.hidden && [logError.stringValue isEqual:failed[@"log_error"]]);
+                require(port.stringValue.intValue == 38473 && minimumPort.stringValue.intValue == 30001);
+
+                for (NSDictionary *pending in @[@{@"port": @"38473", @"log_max_size_mib": @"0"},
+                                                 @{@"min_port": @"30001", @"log_max_size_mib": @"0"}]) {
+                    [settings selectTab:@"Network"];
+                    [settings setValue:pending forKey:@"pending"];
+                    [settings applyResponse:failed];
+                    require([tabs.selectedTabViewItem.identifier isEqual:@"General"]);
+                    require(!logError.hidden && serverError.hidden && forwardError.hidden);
+                    require([size.stringValue isEqual:@"0"] && [port.stringValue isEqual:@"38473"] &&
+                            [minimumPort.stringValue isEqual:@"30001"]);
+                }
+                puts("ok");
+                return 0;
+            }
+            NSFileManager *manager = NSFileManager.defaultManager;
+            require([manager createDirectoryAtPath:applied withIntermediateDirectories:YES attributes:nil error:NULL]);
+            NSString *file = [applied stringByAppendingPathComponent:@"access.log"];
+            require([manager createFileAtPath:file contents:[NSData data] attributes:nil]);
+            path.stringValue = [directory stringByAppendingPathComponent:@"draft"];
+            NSTask *task = [[[NSTask alloc] init] autorelease];
+            method_setImplementation(class_getInstanceMethod(task.class, @selector(launchAndReturnError:)), (IMP)captureLogTask);
+            method_setImplementation(class_getInstanceMethod(NSWorkspace.sharedWorkspace.class, @selector(openURL:)), (IMP)captureLogDirectory);
+            [settings showLogs:nil];
+            [settings openLogDirectory:nil];
+            require([[openedLogFile stringByStandardizingPath] isEqual:file.stringByStandardizingPath]);
+            require([[openedLogDirectory.path stringByStandardizingPath] isEqual:applied.stringByStandardizingPath]);
+            puts("ok");
             return 0;
         }
         if (argc == 2 && strcmp(argv[1], "shortcuts") == 0) {

@@ -12,10 +12,122 @@ import (
 	"testing"
 	"time"
 
+	"github.com/crmin/kuri/internal/accesslog"
 	"github.com/crmin/kuri/internal/forward"
 	"github.com/crmin/kuri/internal/settings"
 	"golang.org/x/sys/unix"
 )
+
+func TestApplyLogSettingsWithoutRestart(t *testing.T) {
+	app := testApp(t)
+	store := settings.NewStore(app.home)
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	port := listener.Addr().(*net.TCPAddr).Port
+	if _, _, err := store.Update(t.Context(), func(cfg *settings.Config) error {
+		cfg.Server.Port = port
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	ready := make(chan State, 1)
+	done := make(chan error, 1)
+	go func() {
+		done <- app.serve(ctx, foreground, []net.Listener{listener}, nil, func(state State) error {
+			ready <- state
+			return nil
+		})
+	}()
+	var initial State
+	select {
+	case initial = <-ready:
+	case err := <-done:
+		t.Fatalf("start proxy: %v", err)
+	}
+
+	parent := t.TempDir()
+	directory := filepath.Join(parent, "original")
+	if err := os.Mkdir(directory, 0700); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(directory, accesslog.Filename)
+	if err := os.WriteFile(target, []byte("foreign\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, saved, err := store.Update(ctx, func(cfg *settings.Config) error {
+		cfg.Logs = settings.LogSettings{Directory: directory, MaxSizeMiB: 1, MaxAgeHours: 2}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.ApplySettings(ctx, initial, saved.Fingerprint(), false); err == nil {
+		t.Fatal("applied a log path containing a foreign file")
+	}
+	state, err := app.State(ctx)
+	if err != nil || state.ProxyFingerprint != initial.ProxyFingerprint {
+		t.Fatalf("failed apply changed the proxy: %+v %v", state, err)
+	}
+	if data, err := os.ReadFile(target); err != nil || string(data) != "foreign\n" {
+		t.Fatalf("foreign file changed: %q %v", data, err)
+	}
+	request := func() {
+		t.Helper()
+		res, err := http.Get("http://" + listener.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+	}
+	request()
+	original := filepath.Join(store.Directory(), accesslog.Filename)
+	oldLog, err := os.ReadFile(original)
+	if err != nil || !strings.Contains(string(oldLog), `"event":"request"`) {
+		t.Fatalf("failed apply interrupted log writes: %s %v", oldLog, err)
+	}
+	expired := `{"time":"2000-01-01T00:00:00Z","event":"request","success":false,"reason":"upstream connection failed"}` + "\n"
+	if err := os.WriteFile(target, []byte(expired), 0600); err != nil {
+		t.Fatal(err)
+	}
+	applied, err := app.ApplySettings(ctx, initial, saved.Fingerprint(), false)
+	if err != nil || applied.PID != initial.PID || applied.Port != port ||
+		applied.AppliedSettings == nil || applied.AppliedSettings.Logs != saved.Logs {
+		t.Fatalf("live log settings were not confirmed: %+v %v", applied, err)
+	}
+	request()
+	renamed := filepath.Join(parent, "renamed")
+	if err := os.Rename(directory, renamed); err != nil {
+		t.Fatal(err)
+	}
+	_, saved, err = store.Update(ctx, func(cfg *settings.Config) error {
+		cfg.Logs.Directory = renamed
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	moved, err := app.ApplySettings(ctx, applied, saved.Fingerprint(), false)
+	if err != nil || moved.PID != initial.PID || moved.Port != port {
+		t.Fatalf("changing the name of the active directory: %+v %v", moved, err)
+	}
+	request()
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if log, err := os.ReadFile(filepath.Join(renamed, accesslog.Filename)); err != nil || strings.Contains(string(log), "2000-01-01") ||
+		strings.Count(string(log), `"event":"request"`) != 2 || !strings.Contains(string(log), `"event":"stop"`) {
+		t.Fatalf("bad log at the applied location: %s %v", log, err)
+	}
+	if log, err := os.ReadFile(original); err != nil || string(log) != string(oldLog) {
+		t.Fatalf("previous log changed after the switch: %s %v", log, err)
+	}
+}
 
 func TestLiveSettingsApplyWithoutRestart(t *testing.T) {
 	app := testApp(t)

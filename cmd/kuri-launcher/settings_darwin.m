@@ -100,6 +100,8 @@ static NSString *settingsString(id value) {
 @property(nonatomic, retain) NSTextField *serverError;
 @property(nonatomic, retain) NSTextField *contextError;
 @property(nonatomic, retain) NSTextField *forwardError;
+@property(nonatomic, retain) NSTextField *logError;
+@property(nonatomic, retain) NSStackView *logActions;
 @property(nonatomic, retain) NSButton *prepareProxy;
 @property(nonatomic, retain) NSButton *autoStart;
 @property(nonatomic, retain) NSButton *keepAlive;
@@ -112,6 +114,7 @@ static NSString *settingsString(id value) {
 @property(nonatomic, retain) NSDictionary *saved;
 @property(nonatomic, retain) NSDictionary *pending;
 @property(nonatomic, retain) NSString *settingsPath;
+@property(nonatomic, retain) NSString *activeLogDirectory;
 @property(nonatomic, retain) NSString *kubeconfigFingerprint;
 @property(nonatomic, retain) NSDictionary *contextAliases;
 @property(nonatomic, retain) NSWindow *dialog;
@@ -162,6 +165,7 @@ static NSString *settingsString(id value) {
         self.saved = @{};
         self.serverError.hidden = YES;
         self.forwardError.hidden = YES;
+        self.logError.hidden = YES;
         [self submit:nil];
         if ([self.tabs.selectedTabViewItem.identifier isEqual:@"Bookmark"]) [self.bookmarks reload];
     }
@@ -223,20 +227,22 @@ static NSString *settingsString(id value) {
     return button;
 }
 
-- (void)field:(NSString *)name identifier:(NSString *)identifier width:(CGFloat)width unit:(NSString *)unit
+- (NSStackView *)field:(NSString *)name identifier:(NSString *)identifier width:(CGFloat)width unit:(NSString *)unit
     inSection:(NSStackView *)section {
     NSStackView *row = settingsStack(NSUserInterfaceLayoutOrientationHorizontal, 9);
-    NSTextField *label = settingsItemLabel(name);
-    if ([identifier isEqualToString:@"check_seconds"]) {
-        label = settingsLabel(name, NSColor.labelColor);
-        label.font = settingsItemFont();
+    if (name) {
+        NSTextField *label = settingsItemLabel(name);
+        if ([identifier isEqualToString:@"check_seconds"]) {
+            label = settingsLabel(name, NSColor.labelColor);
+            label.font = settingsItemFont();
+        }
+        [row addArrangedSubview:label];
+        [label.widthAnchor constraintEqualToConstant:132].active = YES;
     }
     NSTextField *field = [[[NSTextField alloc] initWithFrame:NSZeroRect] autorelease];
     [field setAccessibilityLabel:name];
     field.identifier = identifier;
     field.maximumNumberOfLines = 1;
-    [row addArrangedSubview:label];
-    [label.widthAnchor constraintEqualToConstant:132].active = YES;
     [row addArrangedSubview:field];
     if (width > 0) [field.widthAnchor constraintEqualToConstant:width].active = YES;
     if (unit) [row addArrangedSubview:[NSTextField labelWithString:unit]];
@@ -244,6 +250,7 @@ static NSString *settingsString(id value) {
     else addFullWidth(section, row);
     [self.controls addObject:field];
     self.fields[identifier] = field;
+    return row;
 }
 
 - (void)build {
@@ -295,6 +302,26 @@ static NSString *settingsString(id value) {
     self.contexts = contexts;
     [contextScroll.heightAnchor constraintEqualToConstant:145].active = YES;
     addFullWidth(section, contextScroll);
+
+    section = [self addSection:@"Logs" to:sections];
+    [section addArrangedSubview:settingsItemLabel(@"Log Directory")];
+    NSStackView *logPathRow = [self field:nil identifier:@"log_directory" width:0 unit:nil inSection:section];
+    NSTextField *logDirectory = self.fields[@"log_directory"];
+    [logDirectory setAccessibilityLabel:@"Log Directory"];
+    logDirectory.lineBreakMode = NSLineBreakByTruncatingMiddle;
+    [logPathRow addArrangedSubview:[self button:@"Choose..." action:@selector(chooseLogDirectory:)]];
+    [self field:@"Maximum Size" identifier:@"log_max_size_mib" width:85 unit:@"MiB" inSection:section];
+    [self field:@"Maximum Retention" identifier:@"log_max_age_hours" width:85 unit:@"hours" inSection:section];
+    self.logError = settingsLabel(@"", NSColor.systemRedColor);
+    self.logError.hidden = YES;
+    addFullWidth(section, self.logError);
+    NSButton *saveLogs = [self button:@"Save Log Settings" action:@selector(saveLogs:)];
+    [section addArrangedSubview:saveLogs];
+    [section setCustomSpacing:18 afterView:saveLogs];
+    self.logActions = settingsStack(NSUserInterfaceLayoutOrientationHorizontal, 8);
+    [self.logActions addArrangedSubview:[NSButton buttonWithTitle:@"Show Logs" target:self action:@selector(showLogs:)]];
+    [self.logActions addArrangedSubview:[NSButton buttonWithTitle:@"Open Log Directory" target:self action:@selector(openLogDirectory:)]];
+    [section addArrangedSubview:self.logActions];
 
     sections = [self addTab:@"Bookmark"];
     self.bookmarks = [[[KuriBookmarkSettings alloc] initWithSettings:self] autorelease];
@@ -353,11 +380,6 @@ static NSString *settingsString(id value) {
     [transfer addArrangedSubview:[self button:@"Import settings" action:@selector(openImport:)]];
     [transfer addArrangedSubview:[self button:@"Export settings" action:@selector(openExport:)]];
     [section addArrangedSubview:transfer];
-    section = [self addSection:@"Logs" to:sections];
-    NSStackView *logs = settingsStack(NSUserInterfaceLayoutOrientationHorizontal, 8);
-    [logs addArrangedSubview:[NSButton buttonWithTitle:@"Show Logs" target:self action:@selector(showLogs:)]];
-    [logs addArrangedSubview:[NSButton buttonWithTitle:@"Open Log Directory" target:self action:@selector(openLogDirectory:)]];
-    [section addArrangedSubview:logs];
     section = [self addSection:@"Reset" to:sections];
     [section addArrangedSubview:[self button:@"Reset Settings..." action:@selector(reset:)]];
     [self selectTab:@"General"];
@@ -455,6 +477,8 @@ static NSString *settingsString(id value) {
         BOOL reset = [control isKindOfClass:[NSButton class]] && control.action == @selector(reset:);
         control.enabled = !self.busy && !self.dialog && self.loaded && (!self.corrupt || reset);
     }
+    for (NSButton *button in self.logActions.arrangedSubviews)
+        button.enabled = self.loaded && !self.busy && !self.dialog;
     self.fields[@"minutes"].enabled = self.fields[@"minutes"].enabled && self.keepAlive.state == NSControlStateValueOn;
     self.fields[@"check_seconds"].enabled = self.fields[@"check_seconds"].enabled && self.autoHealing.state == NSControlStateValueOn;
     self.trigger.enabled = self.trigger.enabled && self.keepAlive.state == NSControlStateValueOn;
@@ -490,19 +514,27 @@ static NSString *settingsString(id value) {
     BOOL saved = [response[@"saved"] boolValue];
     BOOL applied = [response[@"applied"] boolValue];
     NSString *portError = response[@"port_error"];
+    NSString *logError = response[@"log_error"];
     NSString *error = response[@"error"];
     BOOL hostEdit = pending[@"domain"] || pending[@"port"];
     BOOL forwardEdit = pending[@"minutes"] || pending[@"min_port"] || pending[@"max_port"] || pending[@"check_seconds"];
+    BOOL logEdit = pending[@"log_directory"] || pending[@"log_max_size_mib"] || pending[@"log_max_age_hours"];
     BOOL reset = [pending[@"reset"] boolValue];
+    BOOL showLogError = logError.length != 0;
+    BOOL networkEditFailed = error.length && !saved && !showLogError;
     if (pending[@"port"] || (reset && applied)) self.portDraftUnapplied = portError.length != 0;
     if (portError.length || hostEdit || reset) {
         self.serverError.textColor = NSColor.systemRedColor;
-        self.serverError.stringValue = portError ?: ((hostEdit && !saved) ? error ?: @"" : @"");
+        self.serverError.stringValue = portError ?: ((hostEdit && networkEditFailed) ? error : @"");
         self.serverError.hidden = !self.serverError.stringValue.length;
     }
     if (forwardEdit || reset) {
-        self.forwardError.stringValue = (!hostEdit && forwardEdit && !saved) ? error ?: @"" : @"";
+        self.forwardError.stringValue = (!hostEdit && forwardEdit && networkEditFailed) ? error : @"";
         self.forwardError.hidden = !self.forwardError.stringValue.length;
+    }
+    if (logEdit || reset || showLogError) {
+        self.logError.stringValue = logError ?: @"";
+        self.logError.hidden = !self.logError.stringValue.length;
     }
 
     NSDictionary *cfg = response[@"config"];
@@ -512,6 +544,8 @@ static NSString *settingsString(id value) {
         self.prepareProxy.hidden = ![response[@"proxy_update_needed"] boolValue];
         NSDictionary *general = cfg[@"general"], *kube = cfg[@"kubernetes"];
         NSDictionary *server = cfg[@"server"], *forward = cfg[@"port_forward"];
+        NSDictionary *logs = response[@"log_settings"];
+        self.activeLogDirectory = settingsString(response[@"active_log_directory"]);
         self.autoStart.state = [general[@"auto_start_proxy"] boolValue];
         self.keepAlive.state = [forward[@"keep_alive_enabled"] boolValue];
         self.autoHealing.state = [forward[@"auto_healing_enabled"] ?: @YES boolValue];
@@ -521,6 +555,9 @@ static NSString *settingsString(id value) {
             @"minutes": settingsString(forward[@"keep_alive_minutes"]),
             @"check_seconds": settingsString(forward[@"connection_check_interval_seconds"] ?: @10),
             @"min_port": settingsString(forward[@"min_port"]), @"max_port": settingsString(forward[@"max_port"]),
+            @"log_directory": settingsString(logs[@"directory"]),
+            @"log_max_size_mib": settingsString(logs[@"max_size_mib"]),
+            @"log_max_age_hours": settingsString(logs[@"max_age_hours"]),
         };
         for (NSString *key in self.fields) {
             BOOL restoredPort = [key isEqual:@"port"] && portError.length != 0;
@@ -531,6 +568,7 @@ static NSString *settingsString(id value) {
                 (!pending || acceptSaved) ? self.saved[key] : draft[key] ?: self.saved[key];
             self.fields[key].stringValue = text ?: @"";
         }
+        self.fields[@"log_directory"].toolTip = self.fields[@"log_directory"].stringValue;
 
         self.settingsPath = settingsString(kube[@"config_path"]);
         self.kubeconfigFingerprint = settingsString(response[@"kubeconfig_fingerprint"]);
@@ -552,7 +590,7 @@ static NSString *settingsString(id value) {
     }
 
     NSString *notice = response[@"file_error"] ?: response[@"registration_error"] ?: response[@"runtime_warning"];
-    if (error.length && !portError.length && (!(hostEdit || forwardEdit) || saved)) notice = error;
+    if (error.length && !portError.length && !logError.length && (!(hostEdit || forwardEdit) || saved)) notice = error;
     if (saved && !applied && error.length && !portError.length) {
         notice = @"Settings saved. The reverse proxy could not apply the changes.";
         self.problem.toolTip = error;
@@ -576,7 +614,10 @@ static NSString *settingsString(id value) {
             self.aliasError.hidden = NO;
         }
     }
-    if (portError.length || (error.length && !saved && (hostEdit || forwardEdit))) {
+    if (showLogError) {
+        [self selectTab:@"General"];
+        [self reveal:self.logError];
+    } else if (portError.length || (networkEditFailed && (hostEdit || forwardEdit))) {
         [self selectTab:@"Network"];
         [self reveal:(hostEdit || portError.length) ? self.serverError : self.forwardError];
     }
@@ -983,10 +1024,26 @@ static NSArray *settingsTransferGroups(void) {
     }];
 }
 
-- (NSString *)logsPath {
-    const char *launchHome = getenv("HOME");
-    NSString *home = launchHome && launchHome[0] == '/' ? [NSString stringWithUTF8String:launchHome] : NSHomeDirectory();
-    return [home stringByAppendingPathComponent:@".kuri"];
+- (void)saveLogs:(id)sender {
+    [self.window endEditingFor:nil];
+    [self submit:@{@"log_directory": self.fields[@"log_directory"].stringValue,
+                   @"log_max_size_mib": self.fields[@"log_max_size_mib"].stringValue,
+                   @"log_max_age_hours": self.fields[@"log_max_age_hours"].stringValue}];
+}
+
+- (void)chooseLogDirectory:(id)sender {
+    NSOpenPanel *panel = [NSOpenPanel openPanel];
+    panel.canChooseDirectories = YES;
+    panel.canChooseFiles = NO;
+    panel.allowsMultipleSelection = NO;
+    NSString *current = self.fields[@"log_directory"].stringValue;
+    if (current.isAbsolutePath) panel.directoryURL = [NSURL fileURLWithPath:current isDirectory:YES];
+    [panel beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse result) {
+        if (result == NSModalResponseOK) {
+            self.fields[@"log_directory"].stringValue = panel.URL.path;
+            self.fields[@"log_directory"].toolTip = panel.URL.path;
+        }
+    }];
 }
 
 - (void)notice:(NSString *)message {
@@ -996,7 +1053,11 @@ static NSArray *settingsTransferGroups(void) {
 }
 
 - (void)showLogs:(id)sender {
-    NSString *path = [[self logsPath] stringByAppendingPathComponent:@"access.log"];
+    if (!self.activeLogDirectory.length) {
+        [self notice:@"Could not determine the active log directory."];
+        return;
+    }
+    NSString *path = [self.activeLogDirectory stringByAppendingPathComponent:@"access.log"];
     if (![[NSFileManager defaultManager] fileExistsAtPath:path]) {
         [self notice:@"No access log is available yet."];
         return;
@@ -1008,7 +1069,11 @@ static NSArray *settingsTransferGroups(void) {
 }
 
 - (void)openLogDirectory:(id)sender {
-    if (![[NSWorkspace sharedWorkspace] openURL:[NSURL fileURLWithPath:[self logsPath] isDirectory:YES]])
+    if (!self.activeLogDirectory.length) {
+        [self notice:@"Could not determine the active log directory."];
+        return;
+    }
+    if (![[NSWorkspace sharedWorkspace] openURL:[NSURL fileURLWithPath:self.activeLogDirectory isDirectory:YES]])
         [self notice:@"Could not open the log directory."];
 }
 
