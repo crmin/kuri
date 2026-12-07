@@ -13,7 +13,7 @@ import (
 )
 
 const (
-	maxLogSizeMiB  = 512
+	maxLogSizeMiB  = accesslog.MaxSizeMiB
 	maxLogAgeHours = 8760
 )
 

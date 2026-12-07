@@ -110,7 +110,7 @@ func updateSettings(ctx context.Context, app settingsServer, home string, edit s
 	}
 
 	if before.Logs.Directory != desired.Logs.Directory {
-		if _, err := accesslog.Open(store.LogOptions(desired), nil); err != nil {
+		if err := accesslog.Validate(store.LogOptions(desired)); err != nil {
 			return settingsResult{logError: err.Error(), err: err}
 		}
 	}

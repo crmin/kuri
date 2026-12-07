@@ -87,6 +87,83 @@ func TestCustomLogFileCollisionPreservesContents(t *testing.T) {
 	}
 }
 
+func TestCustomLogRejectsForeignJSONBeforeRetention(t *testing.T) {
+	directory := t.TempDir()
+	path := filepath.Join(directory, Filename)
+	options := Options{Directory: directory, DefaultDirectory: t.TempDir(), MaxBytes: 1 << 20, MaxAge: time.Hour}
+	for _, row := range []string{
+		`{"time":"2000-01-01T00:00:00Z","event":"request","success":true,"app":"other"}`,
+		`{"time":"2000-01-01T00:00:00Z","event":"request","success":true}`,
+		`{"time":"2000-01-01T00:00:00Z","event":"request","success":false}`,
+		`{"time":"2000-01-01T00:00:00Z","event":"stop","mode":"foreground","pid":42,"app":"other"}`,
+	} {
+		t.Run(row, func(t *testing.T) {
+			original := []byte(row + "\n")
+			if err := os.WriteFile(path, original, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Open(options, nil); err == nil {
+				t.Fatal("accepted foreign JSON")
+			}
+			if err := Validate(options); err == nil {
+				t.Fatal("destination validation accepted foreign JSON")
+			}
+			if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, original) {
+				t.Fatalf("foreign file changed: %q, %v", got, err)
+			}
+		})
+	}
+}
+
+func TestCustomLogKeepsCompleteLegacyEvents(t *testing.T) {
+	directory := t.TempDir()
+	path := filepath.Join(directory, Filename)
+	options := Options{Directory: directory, DefaultDirectory: t.TempDir(), MaxBytes: 1 << 20, MaxAge: time.Hour}
+	now := time.Now().UTC()
+	success := Event{Time: now, Event: "request", Domain: "api.dev.kuri.localhost", Success: new(true),
+		Connection: &Connection{ConfigID: strings.Repeat("ab", 32), Alias: "api.dev.kuri.localhost",
+			Context: strings.Repeat("a", 24*1024), LocalAddr: "127.0.0.1", LocalPort: 30000, Namespace: "dev",
+			Protocol: "tcp", RemotePort: 8080, Service: "api"}}
+	var original bytes.Buffer
+	encoder := json.NewEncoder(&original)
+	for _, event := range []Event{
+		{Time: now, Event: "startup", PID: 42, Mode: "background"},
+		{Time: now, Event: "request", Success: new(false), Reason: "invalid host"},
+		success,
+		{Time: now, Event: "stop", PID: 42, Mode: "background", Reason: "startup client disconnected"},
+	} {
+		if err := encoder.Encode(event); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(path, original.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	candidate, err := resolveLog(options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := candidate.inspect(false); err != nil || len(candidate.records) != 0 {
+		t.Fatalf("validation indexed or rejected a complete legacy log: %v", err)
+	}
+	writer, err := Open(options, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Write(Event{Event: "startup", PID: 43, Mode: "background"}); err != nil {
+		t.Fatal(err)
+	}
+	if contents, err := os.ReadFile(path); err != nil || !bytes.HasPrefix(contents, original.Bytes()) {
+		t.Fatalf("existing log was changed: %v", err)
+	}
+	if err := os.WriteFile(path, []byte(strings.Repeat("x", 50000)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := Validate(options); err == nil {
+		t.Fatal("accepted a long unterminated file")
+	}
+}
+
 func TestLogRetentionBeforeAppend(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "access.log")
 	log, err := openTestLog(path, nil)

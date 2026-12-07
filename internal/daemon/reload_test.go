@@ -86,7 +86,7 @@ func TestApplyLogSettingsWithoutRestart(t *testing.T) {
 	if err != nil || !strings.Contains(string(oldLog), `"event":"request"`) {
 		t.Fatalf("failed apply interrupted log writes: %s %v", oldLog, err)
 	}
-	expired := `{"time":"2000-01-01T00:00:00Z","event":"request","success":false}` + "\n"
+	expired := `{"time":"2000-01-01T00:00:00Z","event":"request","success":false,"reason":"upstream connection failed"}` + "\n"
 	if err := os.WriteFile(target, []byte(expired), 0600); err != nil {
 		t.Fatal(err)
 	}

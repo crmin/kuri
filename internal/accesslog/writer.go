@@ -1,7 +1,6 @@
 package accesslog
 
 import (
-	"bufio"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,6 +16,7 @@ import (
 
 const (
 	DefaultSizeMiB  = 100
+	MaxSizeMiB      = 512
 	DefaultAgeHours = 72
 	Filename        = "access.log"
 )
@@ -68,6 +68,7 @@ type Writer struct {
 type logFile struct {
 	path          string
 	directoryInfo os.FileInfo
+	custom        bool
 	info          os.FileInfo
 	maxBytes      int64
 	maxAge        time.Duration
@@ -110,102 +111,56 @@ func (w *Writer) Apply(prepared PreparedLog) {
 	w.maxAge = prepared.options.MaxAge
 }
 
+// Validate checks a destination before saving it without building an index.
+func Validate(options Options) error {
+	target, err := resolveLog(options)
+	if err != nil {
+		return logDirectoryError(options, err)
+	}
+	return logDirectoryError(options, target.inspect(false))
+}
+
 func openLog(options Options, current os.FileInfo) (prepared PreparedLog, err error) {
-	defer func() {
-		if err != nil {
-			err = fmt.Errorf("Could not use the log directory %q: %w", options.Directory, err)
-		}
-	}()
-	dir, err := filepath.EvalSymlinks(options.Directory)
+	target, err := resolveLog(options)
 	if err != nil {
-		return PreparedLog{}, err
-	}
-	info, err := os.Stat(dir)
-	if err != nil {
-		return PreparedLog{}, err
-	}
-	if !info.IsDir() {
-		return PreparedLog{}, errors.New("Choose an existing directory.")
+		return PreparedLog{}, logDirectoryError(options, err)
 	}
 	prepared.options = options
-	if current != nil && os.SameFile(current, info) {
+	if current != nil && os.SameFile(current, target.directoryInfo) {
 		return prepared, nil
 	}
-	defaultDir, _ := filepath.EvalSymlinks(options.DefaultDirectory)
-	custom := dir != defaultDir
-	writer := &logFile{
-		path: filepath.Join(dir, Filename), directoryInfo: info,
-		maxBytes: options.MaxBytes, maxAge: options.MaxAge,
+	if err := target.inspect(true); err != nil {
+		return PreparedLog{}, logDirectoryError(options, err)
 	}
-	prepared.file = writer
-	if custom {
-		// Compaction needs permission to create and replace files in this
-		// directory even if access.log itself is already writable.
-		test, err := os.CreateTemp(dir, ".access-check-*.tmp")
-		if err != nil {
-			return PreparedLog{}, err
-		}
-		if err := errors.Join(test.Close(), os.Remove(test.Name())); err != nil {
-			return PreparedLog{}, err
-		}
-	}
-	file, info, err := openRegularLog(writer.path, os.O_RDWR)
-	if errors.Is(err, os.ErrNotExist) {
-		return prepared, nil
-	}
-	if err != nil {
-		return PreparedLog{}, err
-	}
-	defer file.Close()
-	writer.info = info
-
-	reader := bufio.NewReader(file)
-	for {
-		line, err := reader.ReadBytes('\n')
-		if err != nil && !errors.Is(err, io.EOF) {
-			return PreparedLog{}, fmt.Errorf("read access log: %w", err)
-		}
-		if len(line) > 0 {
-			var entry struct {
-				Time time.Time `json:"time"`
-			}
-			if err == nil && json.Unmarshal(line, &entry) == nil && !entry.Time.IsZero() {
-				if custom && !isKuriEvent(line) {
-					return PreparedLog{}, incompatibleLog()
-				}
-				writer.add(record{writer.size, int64(len(line)), entry.Time})
-			} else {
-				if custom {
-					return PreparedLog{}, incompatibleLog()
-				}
-				writer.needsRepair = true
-			}
-			writer.size += int64(len(line))
-		}
-		if err != nil {
-			break
-		}
-	}
+	prepared.file = &target
 	return prepared, nil
 }
 
-func incompatibleLog() error {
-	return errors.New("The existing access.log is not a complete kuri log. Choose another directory.")
+func logDirectoryError(options Options, err error) error {
+	if err == nil {
+		return nil
+	}
+	return fmt.Errorf("Could not use the log directory %q: %w", options.Directory, err)
 }
 
-func isKuriEvent(line []byte) bool {
-	var event Event
-	if json.Unmarshal(line, &event) != nil {
-		return false
+func resolveLog(options Options) (logFile, error) {
+	dir, err := filepath.EvalSymlinks(options.Directory)
+	if err != nil {
+		return logFile{}, err
 	}
-	switch event.Event {
-	case "startup", "stop":
-		return event.PID > 0 && (event.Mode == "foreground" || event.Mode == "background")
-	case "request":
-		return event.Success != nil
-	default:
-		return false
+	info, err := os.Stat(dir)
+	if err != nil {
+		return logFile{}, err
 	}
+	if !info.IsDir() {
+		return logFile{}, errors.New("Choose an existing directory.")
+	}
+	defaultDir, _ := filepath.EvalSymlinks(options.DefaultDirectory)
+	return logFile{
+		path: filepath.Join(dir, Filename), directoryInfo: info,
+		custom:   dir != defaultDir,
+		maxBytes: options.MaxBytes, maxAge: options.MaxAge,
+	}, nil
 }
 
 func regularLog(info os.FileInfo) error {
